@@ -1,0 +1,371 @@
+Krita Nova 86 - "Krita Nova" theme (Photoshop-like panels), the default
+
+A new theme, Settings > Themes > Krita Nova, set once as the current
+theme (any other can still be picked):
+- krita/data/themes/KritaNova.colors: neutral grays (panels 46, fields 31,
+  buttons 56), light gray text, blue selection (52,118,210);
+- a style sheet set with it (ThemeManager::slotChangePalette) and removed
+  for any other theme: rounded dark fields (line edits, spin boxes and
+  slider spin boxes, combo boxes) with a blue focus outline; pill-shaped
+  outlined push buttons; tool buttons with a blue outline and tint when
+  checked; flat tabs; group boxes as a title over a thin line; plain
+  menus with rounded blue highlights; thin rounded scrollbars; dark
+  splitters. On Android fields and buttons are at least 30 px tall.
+A style sheet given with -stylesheet is left alone.
+
+diff --git a/krita/data/themes/CMakeLists.txt b/krita/data/themes/CMakeLists.txt
+index b0c8184..3e5066c 100644
+--- a/krita/data/themes/CMakeLists.txt
++++ b/krita/data/themes/CMakeLists.txt
+@@ -16,6 +16,7 @@ KritaBright.colors
+ KritaDark.colors
+ KritaDarkOrange.colors
+ KritaDarker.colors
++KritaNova.colors
+  ${schemefiles} DESTINATION ${KDE_INSTALL_DATADIR}/color-schemes
+ )
+ 
+diff --git a/krita/data/themes/KritaNova.colors b/krita/data/themes/KritaNova.colors
+new file mode 100644
+index 0000000..5e8a342
+--- /dev/null
++++ b/krita/data/themes/KritaNova.colors
+@@ -0,0 +1,120 @@
++[ColorEffects:Disabled]
++Color=46,46,46
++ColorAmount=-0.5
++ColorEffect=0
++ContrastAmount=0.45
++ContrastEffect=1
++IntensityAmount=0.2
++IntensityEffect=2
++
++[ColorEffects:Inactive]
++ChangeSelectionColor=false
++Color=0,0,0
++ColorAmount=0.025
++ColorEffect=2
++ContrastAmount=0.4
++ContrastEffect=2
++Enable=false
++IntensityAmount=0
++IntensityEffect=0
++
++[Colors:Button]
++BackgroundAlternate=64,64,64
++BackgroundNormal=56,56,56
++DecorationFocus=61,142,232
++DecorationHover=90,160,240
++ForegroundActive=240,240,240
++ForegroundInactive=128,128,128
++ForegroundLink=216,216,216
++ForegroundNegative=232,88,72
++ForegroundNeutral=192,162,95
++ForegroundNormal=214,214,214
++ForegroundPositive=120,183,83
++ForegroundVisited=142,121,165
++
++[Colors:Complementary]
++BackgroundAlternate=40,40,40
++BackgroundNormal=46,46,46
++DecorationFocus=61,142,232
++DecorationHover=90,160,240
++ForegroundActive=240,240,240
++ForegroundInactive=128,128,128
++ForegroundLink=216,216,216
++ForegroundNegative=232,88,72
++ForegroundNeutral=192,162,95
++ForegroundNormal=214,214,214
++ForegroundPositive=120,183,83
++ForegroundVisited=142,121,165
++
++[Colors:Selection]
++BackgroundAlternate=40,92,165
++BackgroundNormal=52,118,210
++DecorationFocus=61,142,232
++DecorationHover=90,160,240
++ForegroundActive=255,255,255
++ForegroundInactive=128,128,128
++ForegroundLink=216,216,216
++ForegroundNegative=255,163,142
++ForegroundNeutral=192,162,95
++ForegroundNormal=255,255,255
++ForegroundPositive=120,183,83
++ForegroundVisited=204,175,238
++
++[Colors:Tooltip]
++BackgroundAlternate=30,30,30
++BackgroundNormal=30,30,30
++DecorationFocus=61,142,232
++DecorationHover=90,160,240
++ForegroundActive=255,255,255
++ForegroundInactive=128,128,128
++ForegroundLink=216,216,216
++ForegroundNegative=232,88,72
++ForegroundNeutral=192,162,95
++ForegroundNormal=220,220,220
++ForegroundPositive=120,183,83
++ForegroundVisited=142,121,165
++
++[Colors:View]
++BackgroundAlternate=37,37,37
++BackgroundNormal=31,31,31
++DecorationFocus=61,142,232
++DecorationHover=90,160,240
++ForegroundActive=255,255,255
++ForegroundInactive=128,128,128
++ForegroundLink=216,216,216
++ForegroundNegative=232,88,72
++ForegroundNeutral=192,162,95
++ForegroundNormal=214,214,214
++ForegroundPositive=120,183,83
++ForegroundVisited=142,121,165
++
++[Colors:Window]
++BackgroundAlternate=40,40,40
++BackgroundNormal=46,46,46
++DecorationFocus=61,142,232
++DecorationHover=90,160,240
++ForegroundActive=240,240,240
++ForegroundInactive=128,128,128
++ForegroundLink=216,216,216
++ForegroundNegative=232,88,72
++ForegroundNeutral=192,162,95
++ForegroundNormal=214,214,214
++ForegroundPositive=120,183,83
++ForegroundVisited=142,121,165
++
++[General]
++ColorScheme=Krita Nova
++Name=Krita Nova
++shadeSortColumn=true
++
++[KDE]
++contrast=7
++
++[WM]
++activeBackground=38,38,38
++activeBlend=255,255,255
++activeForeground=220,220,220
++inactiveBackground=38,38,38
++inactiveBlend=75,71,67
++inactiveForeground=128,127,125
++
+diff --git a/libs/ui/KisApplication.cpp b/libs/ui/KisApplication.cpp
+index cfb2869..1d229c7 100644
+--- a/libs/ui/KisApplication.cpp
++++ b/libs/ui/KisApplication.cpp
+@@ -557,7 +557,12 @@ bool KisApplication::start(const KisApplicationArguments &args)
+     KConfigGroup group(KSharedConfig::openConfig(), "theme");
+ #ifndef Q_OS_HAIKU
+     Digikam::ThemeManager themeManager;
+-    themeManager.setCurrentTheme(group.readEntry("Theme", "Krita dark"));
++    // Krita Nova (patch 86): "Krita Nova" is the default theme, switched to once
++    if (!group.readEntry("novaThemeApplied", false)) {
++        group.writeEntry("Theme", "Krita Nova");
++        group.writeEntry("novaThemeApplied", true);
++    }
++    themeManager.setCurrentTheme(group.readEntry("Theme", "Krita Nova"));
+ #endif
+ 
+     ResetStarting resetStarting(d->splashScreen, args.filenames().count()); // remove the splash when done
+diff --git a/libs/ui/KisMainWindow.cpp b/libs/ui/KisMainWindow.cpp
+index 4f0a913..5d53187 100644
+--- a/libs/ui/KisMainWindow.cpp
++++ b/libs/ui/KisMainWindow.cpp
+@@ -2489,8 +2489,14 @@ KisMainWindow::KisMainWindow(QUuid uuid)
+ 
+     d->viewManager = new KisViewManager(this, actionCollection());
+     KConfigGroup group( KSharedConfig::openConfig(), "theme");
++    // Krita Nova (patch 86): the "Krita Nova" theme is the default; switch
++    // to it once (Settings > Themes still picks any other)
++    if (!group.readEntry("novaThemeApplied", false)) {
++        group.writeEntry("Theme", "Krita Nova");
++        group.writeEntry("novaThemeApplied", true);
++    }
+ #ifndef Q_OS_HAIKU
+-    d->themeManager = new Digikam::ThemeManager(group.readEntry("Theme", "Krita dark"), this);
++    d->themeManager = new Digikam::ThemeManager(group.readEntry("Theme", "Krita Nova"), this);
+ #endif
+     d->windowStateConfig = KSharedConfig::openConfig()->group("MainWindow");
+ 
+@@ -5070,7 +5076,7 @@ void KisMainWindow::configChanged()
+ 
+     KConfigGroup group( KSharedConfig::openConfig(), "theme");
+ #ifndef Q_OS_HAIKU
+-    d->themeManager->setCurrentTheme(group.readEntry("Theme", "Krita dark"));
++    d->themeManager->setCurrentTheme(group.readEntry("Theme", "Krita Nova"));
+ #endif
+     d->actionManager()->updateGUI();
+ 
+diff --git a/libs/ui/thememanager.cpp b/libs/ui/thememanager.cpp
+index 81ca21e..6eb8738 100644
+--- a/libs/ui/thememanager.cpp
++++ b/libs/ui/thememanager.cpp
+@@ -109,7 +109,7 @@ QString ThemeManager::currentThemeName() const
+     }
+     if (themeName.isEmpty()) {
+         //qDebug() << "\tfallback";
+-        themeName = "Krita dark";
++        themeName = "Krita Nova";
+     }
+     //qDebug() << "\tresult" << themeName;
+     return themeName;
+@@ -131,9 +131,149 @@ void ThemeManager::setCurrentTheme(const QString& name)
+     slotChangePalette();
+ }
+ 
++// Krita Nova (patch 86): the "Krita Nova" theme's shapes - rounded dark
++// fields, pill buttons, flat tabs, toggles with a blue outline, thin
++// scrollbars (like Photoshop's panels). Colors come from KritaNova.colors.
++namespace {
++const char *novaThemeName = "Krita Nova";
++bool s_novaStyleSheetSet = false;
++
++QString novaStyleSheet()
++{
++    return QStringLiteral(R"QSS(
++QLineEdit, QAbstractSpinBox, QComboBox {
++    background-color: #1f1f1f;
++    border: 1px solid #4a4a4a;
++    border-radius: 4px;
++    padding: 2px 5px;
++    color: #d6d6d6;
++    selection-background-color: #3476d2;
++}
++QLineEdit:hover, QAbstractSpinBox:hover, QComboBox:hover { border-color: #5e5e5e; }
++QLineEdit:focus, QAbstractSpinBox:focus, QComboBox:focus { border-color: #3d8ee8; }
++QLineEdit:disabled, QAbstractSpinBox:disabled, QComboBox:disabled {
++    color: #6e6e6e; border-color: #3c3c3c; background-color: #262626;
++}
++QAbstractSpinBox QLineEdit, QComboBox QLineEdit {
++    background: transparent; border: none; padding: 0px; border-radius: 0px;
++}
++QComboBox::drop-down { border: none; width: 18px; }
++QComboBox QAbstractItemView {
++    background-color: #262626; border: 1px solid #4a4a4a;
++    selection-background-color: #3476d2; outline: 0;
++}
++
++QPushButton {
++    background-color: transparent;
++    border: 1px solid #7a7a7a;
++    border-radius: 11px;
++    padding: 3px 12px;
++    color: #e0e0e0;
++}
++QPushButton:hover { background-color: #3a3a3a; border-color: #8e8e8e; }
++QPushButton:pressed { background-color: #474747; }
++QPushButton:checked { background-color: #2f4a6b; border-color: #3d8ee8; }
++QPushButton:default { border-color: #3d8ee8; }
++QPushButton:disabled { color: #6a6a6a; border-color: #474747; }
++QPushButton:flat { border: none; }
++
++QToolButton {
++    background-color: transparent;
++    border: 1px solid transparent;
++    border-radius: 4px;
++    padding: 2px;
++}
++QToolButton:hover { background-color: #3c3c3c; }
++QToolButton:pressed { background-color: #474747; }
++QToolButton:checked { background-color: #34465c; border-color: #4f8ee0; }
++
++QTabBar::tab {
++    background-color: #262626;
++    color: #9a9a9a;
++    border: none;
++    padding: 5px 12px;
++    margin-right: 1px;
++}
++QTabBar::tab:selected { background-color: #2e2e2e; color: #e8e8e8; }
++QTabBar::tab:hover:!selected { color: #d0d0d0; }
++QTabWidget::pane { border: none; border-top: 1px solid #3a3a3a; }
++
++QGroupBox {
++    border: none;
++    border-top: 1px solid #3c3c3c;
++    margin-top: 16px;
++    padding-top: 6px;
++}
++QGroupBox::title {
++    subcontrol-origin: margin;
++    subcontrol-position: top left;
++    left: 4px;
++    padding: 0px 3px;
++    color: #e6e6e6;
++}
++
++QMenu {
++    background-color: #2b2b2b;
++    border: 1px solid #474747;
++    padding: 4px;
++}
++QMenu::item { padding: 4px 24px 4px 24px; border-radius: 4px; }
++QMenu::item:selected { background-color: #3476d2; color: #ffffff; }
++QMenu::item:disabled { color: #6a6a6a; }
++QMenu::separator { height: 1px; background: #444444; margin: 4px 8px; }
++
++QToolTip {
++    background-color: #1e1e1e; color: #dcdcdc;
++    border: 1px solid #555555; padding: 4px;
++}
++
++QScrollBar:vertical { background: transparent; width: 10px; margin: 0px; }
++QScrollBar:horizontal { background: transparent; height: 10px; margin: 0px; }
++QScrollBar::handle:vertical {
++    background: #565656; border-radius: 3px; min-height: 24px; margin: 2px;
++}
++QScrollBar::handle:horizontal {
++    background: #565656; border-radius: 3px; min-width: 24px; margin: 2px;
++}
++QScrollBar::handle:hover { background: #6e6e6e; }
++QScrollBar::add-line, QScrollBar::sub-line { width: 0px; height: 0px; border: none; background: none; }
++QScrollBar::add-page, QScrollBar::sub-page { background: none; }
++
++QMainWindow::separator { background-color: #1e1e1e; width: 3px; height: 3px; }
++QSplitter::handle { background-color: #1e1e1e; }
++)QSS")
++#ifdef Q_OS_ANDROID
++        // finger-sized fields and buttons
++        + QStringLiteral(R"QSS(
++QLineEdit, QAbstractSpinBox, QComboBox { min-height: 30px; }
++QPushButton { min-height: 30px; border-radius: 15px; }
++QScrollBar:vertical { width: 14px; }
++QScrollBar:horizontal { height: 14px; }
++)QSS")
++#endif
++        ;
++}
++
++/// sets or clears the Krita Nova style sheet; another style sheet (one
++/// given with -stylesheet) is left alone
++void applyNovaStyleSheet(bool on)
++{
++    if (on) {
++        if (qApp->styleSheet().isEmpty() || s_novaStyleSheetSet) {
++            qApp->setStyleSheet(novaStyleSheet());
++            s_novaStyleSheetSet = true;
++        }
++    } else if (s_novaStyleSheetSet) {
++        qApp->setStyleSheet(QString());
++        s_novaStyleSheetSet = false;
++    }
++}
++}
++
+ void ThemeManager::slotChangePalette()
+ {
+     if (currentThemeName() == "System") {
++        applyNovaStyleSheet(false);
+         qApp->setPalette(QPalette());
+         Q_EMIT signalThemeChanged();
+         return;
+@@ -190,6 +330,7 @@ void ThemeManager::slotChangePalette()
+     // hint for the style to synchronize the color scheme with the window manager/compositor
+     qApp->setProperty("KDE_COLOR_SCHEME_PATH", filename);
+     qApp->setPalette(palette);
++    applyNovaStyleSheet(theme == QLatin1String(novaThemeName));
+     KisConfigNotifier::instance()->notifyColorThemeChanged(filename);
+ 
+     Q_EMIT signalThemeChanged();
