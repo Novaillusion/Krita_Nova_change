@@ -1,0 +1,26 @@
+Krita Nova 96 - toolbar: mirror buttons together, wrap around apart
+
+In the Brushes and Stuff toolbar the horizontal and vertical mirror
+buttons sit right next to each other (no layout spacing; was 4 px) and
+the wrap around button 10 px apart from them.
+
+diff --git a/libs/ui/kis_paintop_box.cc b/libs/ui/kis_paintop_box.cc
+index 8ada2be..15f3ada 100644
+--- a/libs/ui/kis_paintop_box.cc
++++ b/libs/ui/kis_paintop_box.cc
+@@ -456,11 +456,13 @@ KisPaintopBox::KisPaintopBox(KisViewManager *viewManager, QWidget *parent, const
+ 
+     QWidget* mirrorActions = new QWidget(this);
+     QHBoxLayout* mirrorLayout = new QHBoxLayout(mirrorActions);
++    // Krita Nova (patch 96): the two mirror buttons close together, the
++    // wrap around button a little apart from them
+     mirrorLayout->addWidget(m_hMirrorButton);
+-
+     mirrorLayout->addWidget(m_vMirrorButton);
++    mirrorLayout->addSpacing(10);
+     mirrorLayout->addWidget(m_wrapAroundButton);
+-    mirrorLayout->setSpacing(4);
++    mirrorLayout->setSpacing(0); // was 4
+     mirrorLayout->setContentsMargins(0, 0, 0, 0);
+ 
+     action = new QWidgetAction(this);
