@@ -1,0 +1,23 @@
+Krita Nova 97 - slider spin boxes: a gap before the spin arrows
+
+With a style sheet (the Krita Nova theme), the slider bar of Krita's
+slider spin boxes (KisSliderSpinBox, KisDoubleSliderSpinBox) ends 4 px
+before the spin arrows, so a full (100 %) bar no longer touches them.
+
+diff --git a/libs/widgetutils/kis_slider_spin_box_p.h b/libs/widgetutils/kis_slider_spin_box_p.h
+index 791ce83..4021aa7 100644
+--- a/libs/widgetutils/kis_slider_spin_box_p.h
++++ b/libs/widgetutils/kis_slider_spin_box_p.h
+@@ -424,6 +424,12 @@ public:
+         } else if (style == "fusion") {
+             rect.adjust(-2, -1, 2, 1);
+         }
++        // Krita Nova (patch 97): with a style sheet (the Krita Nova theme)
++        // keep a gap between the slider bar and the spin arrows, so a full
++        // (100 %) bar does not touch them
++        if (!qApp->styleSheet().isEmpty() && m_q->buttonSymbols() != QAbstractSpinBox::NoButtons) {
++            rect.adjust(0, 0, -4, 0);
++        }
+         // Set the rect
+         if (isSoftRangeValid() && m_softRangeViewMode == SoftRangeViewMode_ShowBothRanges) {
+             m_lineEdit->setGeometry(rect.adjusted(0, 0, -widthOfRangeModeToggle, 0));
