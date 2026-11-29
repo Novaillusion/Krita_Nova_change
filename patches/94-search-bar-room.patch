@@ -3,23 +3,27 @@ Krita Nova 94 - room around the resource search bars
 The search bars of the resource choosers touched the docker's edge and the
 buttons above and below them:
 - KisTagFilterWidget (brush presets and other resource dockers: "Search"
-  and "Filter in Tag"): 4 px margins all round, 8 px between the field and
-  the check box;
+  and "Filter in Tag"): 4 px at the sides and 7 px above (none below, where
+  the buttons under it add their own spacing), so it sits in the middle
+  between the list and the buttons; 8 px between the field and the check
+  box;
 - the QML ResourceView ("Search..." and "Search in tag", e.g. in the text
   tool's choosers): the same margins and spacing, and 4 px at the sides of
   the import / remove buttons row.
 
 diff --git a/libs/resourcewidgets/KisTagFilterWidget.cpp b/libs/resourcewidgets/KisTagFilterWidget.cpp
-index dcaedb2..9c777ca 100644
+index dcaedb2..34ebd87 100644
 --- a/libs/resourcewidgets/KisTagFilterWidget.cpp
 +++ b/libs/resourcewidgets/KisTagFilterWidget.cpp
-@@ -58,7 +58,9 @@ KisTagFilterWidget::KisTagFilterWidget(KisTagModel* model, QWidget* parent)
+@@ -58,7 +58,11 @@ KisTagFilterWidget::KisTagFilterWidget(KisTagModel* model, QWidget* parent)
      d->completer->setCaseSensitivity(Qt::CaseInsensitive);
      d->tagSearchLineEdit->setCompleter(d->completer);
  
 -    filterBarLayout->setContentsMargins(0, 0, 0, 0);
 +    // Krita Nova (patch 94): room around the search bar (was 0, 0, 0, 0)
-+    filterBarLayout->setContentsMargins(4, 4, 4, 4);
++    // more room above than below: the buttons under it add their own spacing,
++    // so the bar sits in the middle between the list and the buttons
++    filterBarLayout->setContentsMargins(4, 7, 4, 0);
 +    filterBarLayout->setHorizontalSpacing(8);
      filterBarLayout->setColumnStretch(0, 1);
      filterBarLayout->addWidget(d->tagSearchLineEdit, 0, 0);
