@@ -16,7 +16,8 @@ the fallback for every control it has no file for:
   colour) with a blue focus outline, the theme's chevron arrows in the
   same places as the widgets'; the combo box list is a rounded panel;
 - TabButton: flat tabs, the current one in the panel colour.
-The Text Properties docker's contents keep 6 px from its edges (the
+The Text Properties docker's property lists have no frame around them,
+and its contents keep 6 px from its edges (the
 docker's widget margins, patch 87, do not reach into QML).
 The style is chosen once, before the first QML engine loads a control,
 from the theme saved in kritarc; QT_QUICK_CONTROLS_STYLE still wins. The
@@ -40,6 +41,19 @@ index dc49471..53512ae 100644
  
          TextPropertyBaseList {
              id: paragraphPropertyList;
+diff --git a/plugins/dockers/textproperties/qml/TextPropertyBaseList.qml b/plugins/dockers/textproperties/qml/TextPropertyBaseList.qml
+index a4c70eb..c259678 100644
+--- a/plugins/dockers/textproperties/qml/TextPropertyBaseList.qml
++++ b/plugins/dockers/textproperties/qml/TextPropertyBaseList.qml
+@@ -145,6 +145,8 @@ ColumnLayout {
+         Layout.fillWidth: true;
+         clip: true;
+         padding: 0;
++        // Krita Nova (patch 100): no box around the list
++        background: Item {}
+ 
+         Kis.ThemedControl {
+             id: paletteControl;
 diff --git a/qmlmodules/widgets/CMakeLists.txt b/qmlmodules/widgets/CMakeLists.txt
 index 37b9c7a..6ae8d83 100644
 --- a/qmlmodules/widgets/CMakeLists.txt
