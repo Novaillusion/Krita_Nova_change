@@ -1,0 +1,24 @@
+Krita Nova 91 - the toolbox's tools centred in their docker
+
+KoToolBoxScrollArea centres the toolbox (setAlignment(Qt::AlignCenter)):
+docked at the top or bottom, the row of tools is centred left to right;
+docked at a side, the column is centred top to bottom. The toolbox is
+already sized to its tools along that direction, so it only moves when
+there is room to spare; with less room it scrolls as before.
+
+diff --git a/libs/ui/toolbox/KoToolBoxScrollArea_p.h b/libs/ui/toolbox/KoToolBoxScrollArea_p.h
+index 52c63e4..e7dca7e 100644
+--- a/libs/ui/toolbox/KoToolBoxScrollArea_p.h
++++ b/libs/ui/toolbox/KoToolBoxScrollArea_p.h
+@@ -34,6 +34,11 @@ public:
+ 
+         m_toolBox->setOrientation(m_orientation);
+         setWidget(m_toolBox);
++        // Krita Nova (patch 91): the tools sit in the middle of the docker -
++        // centred left to right in a row (docked at the top or bottom), top
++        // to bottom in a column (docked at a side); the toolbox is sized to
++        // its tools along that direction (layoutItems())
++        setAlignment(Qt::AlignCenter);
+ 
+         m_scrollPrev->setAutoRepeat(true);
+         m_scrollPrev->setAutoFillBackground(true);
