@@ -1,0 +1,94 @@
+Krita Nova 95 - rounded popups everywhere
+
+The popups of popup buttons (KisPopupButtonFrame: the resource storage
+chooser of the resource dockers, the brush preset and brush settings
+popups, the gradient, pattern and other choosers in the toolbar ...) were
+square boxes with a light 1 px frame off Android. They now are rounded
+panels (8 px corners) with a grey outline, like the undocked dockers and
+the menus, their contents inset by 4 px to stay inside the corners. Patch
+23 did this on Android for popups with a title bar only; Android is
+unchanged. A detached popup (a window with a system frame) is filled
+square.
+
+diff --git a/libs/widgetutils/KisPopupButton.cpp b/libs/widgetutils/KisPopupButton.cpp
+index 10d4d6e..39ad5c3 100644
+--- a/libs/widgetutils/KisPopupButton.cpp
++++ b/libs/widgetutils/KisPopupButton.cpp
+@@ -49,6 +49,12 @@ public:
+         frameLayout = new QVBoxLayout(this);
+         frameLayout->setContentsMargins(0, 0, 0, 0);
+         frameLayout->setSpacing(0);
++#ifndef Q_OS_ANDROID
++        // Krita Nova (patch 95): every popup is a rounded panel with a grey
++        // outline (paintEvent), its contents inset to stay inside the corners
++        setAttribute(Qt::WA_TranslucentBackground, true);
++        frameLayout->setContentsMargins(4, 4, 4, 4);
++#endif
+ 
+         setDetached(detach, popupIsMenu);
+     }
+@@ -64,14 +70,11 @@ public:
+             if (!titleBar) {
+                 titleBar = new QWidget(this);
+                 titleBar->setObjectName("KisPopupButtonTitleBar");
+-#ifdef Q_OS_ANDROID
+                 // Krita Nova: the frame paints a rounded panel behind it
++                // (patch 95: on every platform)
+                 titleBar->setAutoFillBackground(false);
+                 setAttribute(Qt::WA_TranslucentBackground, true);
+                 frameLayout->setContentsMargins(4, 3, 4, 4);
+-#else
+-                titleBar->setAutoFillBackground(true);
+-#endif
+                 titleBar->setBackgroundRole(QPalette::Window);
+ 
+                 QHBoxLayout *barLayout = new QHBoxLayout(titleBar);
+@@ -153,6 +156,10 @@ public:
+         // Menus already have a frame, don't need another; a popup with a
+         // title bar has no box frame either (it was drawn in the light text
+         // color, i.e. a white border on dark themes).
++#ifndef Q_OS_ANDROID
++        setFrameStyle(QFrame::NoFrame); // Krita Nova (patch 95): the rounded panel's outline
++        return;
++#endif
+         if (detached || isMenu || titleBar) {
+             setFrameStyle(QFrame::NoFrame);
+         } else {
+@@ -161,20 +168,27 @@ public:
+     }
+ 
+ protected:
+-#ifdef Q_OS_ANDROID
+     // Krita Nova: rounded corners and a grey outline for popups with a title
+-    // bar (the brush editor), like the undocked dockers and the Brush Panel
++    // bar (the brush editor), like the undocked dockers and the Brush Panel;
++    // patch 95: off Android for every popup (a detached one, a window with
++    // a system frame, is filled square)
+     void paintEvent(QPaintEvent *event) override
+     {
++#ifdef Q_OS_ANDROID
+         if (!titleBar) {
+             QFrame::paintEvent(event);
+             return;
+         }
++#endif
+         QPainter p(this);
+         p.setRenderHint(QPainter::Antialiasing, true);
+         p.setCompositionMode(QPainter::CompositionMode_Source);
+         p.fillRect(rect(), Qt::transparent);
+         p.setCompositionMode(QPainter::CompositionMode_SourceOver);
++        if (detached) {
++            p.fillRect(rect(), palette().color(QPalette::Window));
++            return;
++        }
+         QColor outline = palette().color(QPalette::WindowText);
+         outline.setAlpha(110);
+         const qreal pen = 1.5;
+@@ -182,7 +196,6 @@ protected:
+         p.setBrush(palette().color(QPalette::Window));
+         p.drawRoundedRect(QRectF(rect()).adjusted(pen / 2, pen / 2, -pen / 2, -pen / 2), 8.0, 8.0);
+     }
+-#endif
+ 
+     bool eventFilter(QObject *watched, QEvent *event) override
+     {
