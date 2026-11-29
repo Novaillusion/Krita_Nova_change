@@ -11,7 +11,9 @@ theme (any other can still be picked):
   centred vertically, small chevron arrows (nova_spin_up/down.svg) for
   spin boxes and combo boxes alike, in the same 16 px column at the right; pill-shaped
   outlined push buttons; tool buttons with a blue outline and tint when
-  checked; flat tabs; group boxes as a title over a thin line; separator
+  checked; check boxes and radio buttons as dark rounded boxes, blue with
+  a white mark when on (nova_check / nova_check_partial / nova_radio_dot
+  .svg); flat tabs; group boxes as a title over a thin line; separator
   lines (QFrame HLine / VLine) as one dark 1 px line; menus
   with rounded corners (8 px; their windows are made transparent, not on
   Android) and rounded blue highlights and their section headers kept (no QMenu::separator
@@ -170,6 +172,20 @@ index 0000000..9062461
 +inactiveBlend=75,71,67
 +inactiveForeground=128,127,125
 +
+diff --git a/krita/pics/svg/nova_check.svg b/krita/pics/svg/nova_check.svg
+new file mode 100644
+index 0000000..34e90e4
+--- /dev/null
++++ b/krita/pics/svg/nova_check.svg
+@@ -0,0 +1 @@
++<svg xmlns="http://www.w3.org/2000/svg" width="10" height="10" viewBox="0 0 10 10"><!-- Krita Nova: check mark --><path d="M1.8 5.2 4 7.4 8.2 2.8" fill="none" stroke="#ffffff" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/></svg>
+diff --git a/krita/pics/svg/nova_check_partial.svg b/krita/pics/svg/nova_check_partial.svg
+new file mode 100644
+index 0000000..b671a12
+--- /dev/null
++++ b/krita/pics/svg/nova_check_partial.svg
+@@ -0,0 +1 @@
++<svg xmlns="http://www.w3.org/2000/svg" width="10" height="10" viewBox="0 0 10 10"><!-- Krita Nova: partly checked --><path d="M2.2 5H7.8" fill="none" stroke="#ffffff" stroke-width="1.6" stroke-linecap="round"/></svg>
 diff --git a/krita/pics/svg/nova_corner_arrow.svg b/krita/pics/svg/nova_corner_arrow.svg
 new file mode 100644
 index 0000000..c514e4a
@@ -177,6 +193,13 @@ index 0000000..c514e4a
 +++ b/krita/pics/svg/nova_corner_arrow.svg
 @@ -0,0 +1 @@
 +<svg xmlns="http://www.w3.org/2000/svg" width="5" height="5" viewBox="0 0 5 5"><!-- Krita Nova: "has a sub-menu" corner mark --><path d="M5 0V5H0Z" fill="#d8d8d8"/></svg>
+diff --git a/krita/pics/svg/nova_radio_dot.svg b/krita/pics/svg/nova_radio_dot.svg
+new file mode 100644
+index 0000000..807fefc
+--- /dev/null
++++ b/krita/pics/svg/nova_radio_dot.svg
+@@ -0,0 +1 @@
++<svg xmlns="http://www.w3.org/2000/svg" width="10" height="10" viewBox="0 0 10 10"><!-- Krita Nova: radio button dot --><circle cx="5" cy="5" r="2.4" fill="#ffffff"/></svg>
 diff --git a/krita/pics/svg/nova_spin_down.svg b/krita/pics/svg/nova_spin_down.svg
 new file mode 100644
 index 0000000..906c15e
@@ -192,16 +215,19 @@ index 0000000..e9e3e00
 @@ -0,0 +1 @@
 +<svg xmlns="http://www.w3.org/2000/svg" width="8" height="5" viewBox="0 0 8 5"><!-- Krita Nova: spin box arrow --><path d="M0.6 4.4 4 1 7.4 4.4" fill="none" stroke="#d8d8d8" stroke-width="1.3" stroke-linecap="round" stroke-linejoin="round"/></svg>
 diff --git a/krita/pics/svg/svg-icons.qrc b/krita/pics/svg/svg-icons.qrc
-index 40e26a7..cb15a7d 100644
+index 40e26a7..3a9dcc6 100644
 --- a/krita/pics/svg/svg-icons.qrc
 +++ b/krita/pics/svg/svg-icons.qrc
-@@ -4,6 +4,9 @@
+@@ -4,6 +4,12 @@
  -->
  <RCC>
      <qresource prefix="/">
 +        <file>nova_spin_up.svg</file>
 +        <file>nova_spin_down.svg</file>
 +        <file>nova_corner_arrow.svg</file>
++        <file>nova_check.svg</file>
++        <file>nova_check_partial.svg</file>
++        <file>nova_radio_dot.svg</file>
          <file>dark_reselect.svg</file>
          <file>light_reselect.svg</file>
          <file>dark_layers-select-all.svg</file>
@@ -253,7 +279,7 @@ index 4f0a913..5d53187 100644
      d->actionManager()->updateGUI();
  
 diff --git a/libs/ui/thememanager.cpp b/libs/ui/thememanager.cpp
-index 81ca21e..7a88424 100644
+index 81ca21e..2170c6e 100644
 --- a/libs/ui/thememanager.cpp
 +++ b/libs/ui/thememanager.cpp
 @@ -28,6 +28,9 @@
@@ -275,7 +301,7 @@ index 81ca21e..7a88424 100644
      }
      //qDebug() << "\tresult" << themeName;
      return themeName;
-@@ -131,9 +134,349 @@ void ThemeManager::setCurrentTheme(const QString& name)
+@@ -131,9 +134,380 @@ void ThemeManager::setCurrentTheme(const QString& name)
      slotChangePalette();
  }
  
@@ -454,6 +480,37 @@ index 81ca21e..7a88424 100644
 +QMenu QAbstractSpinBox QLineEdit, QMenu QComboBox QLineEdit { margin: 0px; }
 +QMenu QCheckBox, QMenu QRadioButton { margin: 3px 8px; }
 +
++/* check boxes and radio buttons: dark rounded boxes like the fields,
++   blue with a white mark when on */
++QCheckBox, QRadioButton { spacing: 6px; }
++QCheckBox::indicator, QGroupBox::indicator {
++    width: 14px; height: 14px; border: 1px solid #383838; border-radius: 3px;
++    background-color: #434343;
++}
++QRadioButton::indicator {
++    width: 14px; height: 14px; border: 1px solid #383838; border-radius: 8px;
++    background-color: #434343;
++}
++QCheckBox::indicator:hover, QRadioButton::indicator:hover, QGroupBox::indicator:hover {
++    border-color: #2a2a2a; background-color: #4a4a4a;
++}
++QCheckBox::indicator:checked, QGroupBox::indicator:checked {
++    background-color: #3476d2; border-color: #3476d2; image: url(:/nova_check.svg);
++}
++QCheckBox::indicator:indeterminate {
++    background-color: #3476d2; border-color: #3476d2; image: url(:/nova_check_partial.svg);
++}
++QRadioButton::indicator:checked {
++    background-color: #3476d2; border-color: #3476d2; image: url(:/nova_radio_dot.svg);
++}
++QCheckBox::indicator:disabled, QRadioButton::indicator:disabled, QGroupBox::indicator:disabled {
++    background-color: #4b4b4b; border-color: #484848;
++}
++QCheckBox::indicator:checked:disabled, QRadioButton::indicator:checked:disabled,
++QCheckBox::indicator:indeterminate:disabled, QGroupBox::indicator:checked:disabled {
++    background-color: #5d6b7e; border-color: #5d6b7e;
++}
++
 +/* separator lines: one dark line, not a sunken dark + light pair */
 +QFrame[frameShape="4"] {
 +    border: none; background-color: #404040; min-height: 1px; max-height: 1px;
@@ -625,7 +682,7 @@ index 81ca21e..7a88424 100644
          qApp->setPalette(QPalette());
          Q_EMIT signalThemeChanged();
          return;
-@@ -190,6 +533,7 @@ void ThemeManager::slotChangePalette()
+@@ -190,6 +564,7 @@ void ThemeManager::slotChangePalette()
      // hint for the style to synchronize the color scheme with the window manager/compositor
      qApp->setProperty("KDE_COLOR_SCHEME_PATH", filename);
      qApp->setPalette(palette);

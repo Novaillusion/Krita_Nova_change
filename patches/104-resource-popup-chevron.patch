@@ -28,13 +28,13 @@ index 0000000..13e8805
 @@ -0,0 +1 @@
 +<svg xmlns="http://www.w3.org/2000/svg" width="12" height="12" viewBox="0 0 12 12"><!-- Krita Nova: section closed --><path d="M4.5 2.5 8 6 4.5 9.5" fill="none" stroke="#d8d8d8" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"/></svg>
 diff --git a/krita/pics/svg/svg-icons.qrc b/krita/pics/svg/svg-icons.qrc
-index cb15a7d..c04d375 100644
+index 3a9dcc6..bbfbca6 100644
 --- a/krita/pics/svg/svg-icons.qrc
 +++ b/krita/pics/svg/svg-icons.qrc
-@@ -7,6 +7,8 @@
-         <file>nova_spin_up.svg</file>
-         <file>nova_spin_down.svg</file>
-         <file>nova_corner_arrow.svg</file>
+@@ -10,6 +10,8 @@
+         <file>nova_check.svg</file>
+         <file>nova_check_partial.svg</file>
+         <file>nova_radio_dot.svg</file>
 +        <file>nova_chevron_down_12.svg</file>
 +        <file>nova_chevron_right_12.svg</file>
          <file>dark_reselect.svg</file>
