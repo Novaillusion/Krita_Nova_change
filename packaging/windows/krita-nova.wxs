@@ -2,7 +2,7 @@
   Krita Nova MSI installer (WiX Toolset v5).
 
   Built by .github/workflows/windows.yml from the unpacked portable package:
-    wix build krita-nova.wxs -arch x64 -ext WixToolset.UI.wixext -d AppDir=<package dir> -d Version=<a.b.c> -o KritaNova.msi
+    wix build krita-nova.wxs -arch x64 -ext WixToolset.UI.wixext -d AppDir=<package dir> -d Version=<a.b.c> -d ProductCode=<new GUID> -o KritaNova.msi
 
   - A setup wizard lets you pick the install folder (default
     "C:\Program Files\Krita Nova"); updates reuse the folder of the
@@ -19,6 +19,7 @@
            Manufacturer="Krita Nova"
            Version="$(var.Version)"
            UpgradeCode="f1785f24-9144-4421-9f64-a30511e6040e"
+           ProductCode="$(var.ProductCode)"
            Scope="perMachine"
            Compressed="yes">
 

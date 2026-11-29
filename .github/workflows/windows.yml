@@ -220,13 +220,14 @@ jobs:
           $minor = [regex]::Match($cm, 'set\(KRITA_STABLE_VERSION_MINOR (\d+)\)').Groups[1].Value
           $ver = "$major.$minor.${{ github.run_number }}"
           "MSI version $ver from $app"
-          wix build "$env:GITHUB_WORKSPACE\packaging\windows\krita-nova.wxs" -arch x64 -ext WixToolset.UI.wixext -d "AppDir=$app" -d "Version=$ver" -o "C:\k\KritaNova-$ver-x64.msi"
+          wix build "$env:GITHUB_WORKSPACE\packaging\windows\krita-nova.wxs" -arch x64 -ext WixToolset.UI.wixext -d "AppDir=$app" -d "Version=$ver" -d "ProductCode=$([guid]::NewGuid())" -o "C:\k\KritaNova-$ver-x64.msi"
           Get-ChildItem C:\k\*.msi | Format-Table Name, Length
 
       - name: Upload Krita Nova (Windows installer)
         uses: actions/upload-artifact@v4
         with:
-          name: krita-nova-windows-x64-msi-${{ env.KRITA_SHA }}
+          # the version in the name: downloads of different builds do not mix up
+          name: krita-nova-windows-installer-${{ github.run_number }}
           path: C:\k\KritaNova-*.msi
           if-no-files-found: error
           compression-level: 0
