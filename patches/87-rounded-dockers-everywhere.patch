@@ -2,18 +2,19 @@ Krita Nova 87 - rounded undocked dockers on Windows too, roomier docker titles
 
 Patch 23 gave undocked dockers rounded corners (8 px) and a grey outline on
 Android only. RoundedPanelPainter is now installed on every docker on every
-platform (it moves out of KisMainWindow.cpp's Android-only part). Off Android the floating frame is only 1 px wide (patch 14 widens
-it on Android), so while a docker is undocked its contents get a small
-margin (5 px at the sides and bottom, 2 px at the top) to stay inside the
-rounded corners; docked, the margins are as before. Contents that paint
-their own square background to the edge (Tool Options' scroll area) are
-clipped to rounded bottom corners while undocked (NovaRoundClipFilter).
+platform (it moves out of KisMainWindow.cpp's Android-only part).
+
+Every docker's contents get room from its edges, docked or not (6 px at
+the sides and bottom, 2 px under the title bar), so nothing touches the
+edges. While undocked, contents that paint their own square background to
+the edge (Tool Options' scroll area) are also clipped to rounded bottom
+corners (NovaRoundClipFilter).
 
 Docker title bars (KoDockWidgetTitleBar) have more room: 8 px before the
 title, 6 px after the buttons and 4 px above and below (was 2, 0, 2, 0).
 
 diff --git a/libs/ui/KisMainWindow.cpp b/libs/ui/KisMainWindow.cpp
-index 5d53187..df6696b 100644
+index 5d53187..afdd700 100644
 --- a/libs/ui/KisMainWindow.cpp
 +++ b/libs/ui/KisMainWindow.cpp
 @@ -396,6 +396,92 @@ public:
@@ -166,7 +167,7 @@ index 5d53187..df6696b 100644
  /**
   * Closes the "more" popup on any press outside it. Qt closes popups on mouse
   * presses only; on the canvas (which takes touch and tablet events itself)
-@@ -4617,10 +4653,38 @@ QDockWidget* KisMainWindow::createDockWidget(KoDockFactoryBase* factory)
+@@ -4617,10 +4653,34 @@ QDockWidget* KisMainWindow::createDockWidget(KoDockFactoryBase* factory)
              return 0;
          }
  
@@ -176,32 +177,28 @@ index 5d53187..df6696b 100644
 +        // (patch 87: on every platform, not only on Android)
          RoundedPanelPainter::install(dockWidget);
 +#ifndef Q_OS_ANDROID
-+        // Krita Nova (patch 87): off Android the floating frame is only 1 px
-+        // (patch 14 widens it on Android), so while undocked the docker's
-+        // contents get a small margin to stay inside the rounded corners
++        // Krita Nova (patch 87): room between a docker's edges and its
++        // contents (docked or not) - 6 px at the sides and bottom, 2 px under
++        // the title bar - so nothing touches the edges
++        if (QWidget *contents = dockWidget->widget()) {
++            contents->setContentsMargins(contents->contentsMargins() + QMargins(6, 2, 6, 6));
++        }
++        // while undocked, contents that paint their own square background
++        // to the edge (Tool Options' scroll area) are also clipped to the
++        // rounded panel's bottom corners
 +        {
 +            QPointer<QDockWidget> dock = dockWidget;
-+            auto updateMargins = [dock](bool floating) {
++            auto updateClip = [dock](bool floating) {
 +                if (!dock || !dock->widget()) return;
 +                QWidget *w = dock->widget();
-+                if (!w->property("_kritanova_dockMargins").isValid()) {
-+                    const QMargins m = w->contentsMargins();
-+                    w->setProperty("_kritanova_dockMargins", QRect(m.left(), m.top(), m.right(), m.bottom()));
-+                }
-+                const QRect saved = w->property("_kritanova_dockMargins").toRect();
-+                const QMargins original(saved.x(), saved.y(), saved.width(), saved.height());
-+                w->setContentsMargins(floating ? original + QMargins(5, 2, 5, 5) : original);
-+                // some contents (Tool Options' scroll area) paint their own
-+                // square background to the edge: clip them to the rounded
-+                // shape too while undocked
 +                w->setProperty("_kritanova_roundClip", floating);
 +                novaApplyRoundClip(w);
 +            };
 +            if (dockWidget->widget()) {
 +                dockWidget->widget()->installEventFilter(new NovaRoundClipFilter(dockWidget->widget()));
 +            }
-+            connect(dockWidget, &QDockWidget::topLevelChanged, dockWidget, updateMargins);
-+            if (dockWidget->isFloating()) updateMargins(true);
++            connect(dockWidget, &QDockWidget::topLevelChanged, dockWidget, updateClip);
++            if (dockWidget->isFloating()) updateClip(true);
 +        }
  #endif
  

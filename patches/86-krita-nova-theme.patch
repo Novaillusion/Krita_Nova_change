@@ -17,7 +17,7 @@ theme (any other can still be picked):
   Android) and rounded blue highlights and their section headers kept (no QMenu::separator
   rule); the rounded menu panel is painted by the theme's event filter, also
   for menus with a style of their own (the Tag menu); round-handled sliders; thin rounded scrollbars; dark
-  splitters, 8 px between docked panels; fields, buttons and tool
+  splitters (3 px between docked panels, as before); fields, buttons and tool
   buttons keep a few pixels of room around them and inside. On Android fields and buttons are at least 30 px tall.
 A style sheet given with -stylesheet is left alone.
 
@@ -249,7 +249,7 @@ index 4f0a913..5d53187 100644
      d->actionManager()->updateGUI();
  
 diff --git a/libs/ui/thememanager.cpp b/libs/ui/thememanager.cpp
-index 81ca21e..fb38c16 100644
+index 81ca21e..ffb92a9 100644
 --- a/libs/ui/thememanager.cpp
 +++ b/libs/ui/thememanager.cpp
 @@ -28,6 +28,7 @@
@@ -448,7 +448,7 @@ index 81ca21e..fb38c16 100644
 +    border: none; background-color: #404040; min-width: 1px; max-width: 1px;
 +}
 +
-+QMainWindow::separator { background-color: #3f3f3f; width: 8px; height: 8px; }
++QMainWindow::separator { background-color: #3f3f3f; width: 3px; height: 3px; }
 +QMainWindow::separator:hover { background-color: #6a6a6a; }
 +QSplitter::handle { background-color: #3f3f3f; }
 +)QSS")
