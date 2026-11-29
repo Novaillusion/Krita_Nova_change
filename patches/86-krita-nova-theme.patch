@@ -249,7 +249,7 @@ index 4f0a913..5d53187 100644
      d->actionManager()->updateGUI();
  
 diff --git a/libs/ui/thememanager.cpp b/libs/ui/thememanager.cpp
-index 81ca21e..b2d0078 100644
+index 81ca21e..dcafc9d 100644
 --- a/libs/ui/thememanager.cpp
 +++ b/libs/ui/thememanager.cpp
 @@ -28,6 +28,7 @@
@@ -269,7 +269,7 @@ index 81ca21e..b2d0078 100644
      }
      //qDebug() << "\tresult" << themeName;
      return themeName;
-@@ -131,9 +132,299 @@ void ThemeManager::setCurrentTheme(const QString& name)
+@@ -131,9 +132,302 @@ void ThemeManager::setCurrentTheme(const QString& name)
      slotChangePalette();
  }
  
@@ -401,7 +401,10 @@ index 81ca21e..b2d0078 100644
 +    border: 1px solid #383838;
 +    padding: 4px;
 +}
-+QMenu::item { padding: 4px 24px 4px 24px; border-radius: 4px; }
++/* the check mark / icon column comes on top of the left padding: keep
++   that small so the text is not far from the edge */
++QMenu::item { padding: 4px 24px 4px 6px; border-radius: 4px; }
++QMenu::indicator { width: 14px; height: 14px; left: 4px; }
 +QMenu::item:selected { background-color: #3476d2; color: #ffffff; }
 +QMenu::item:disabled { color: #8c8c8c; }
 +/* no QMenu::separator rule: with one, Qt draws a menu's section headers
@@ -569,7 +572,7 @@ index 81ca21e..b2d0078 100644
          qApp->setPalette(QPalette());
          Q_EMIT signalThemeChanged();
          return;
-@@ -190,6 +481,7 @@ void ThemeManager::slotChangePalette()
+@@ -190,6 +484,7 @@ void ThemeManager::slotChangePalette()
      // hint for the style to synchronize the color scheme with the window manager/compositor
      qApp->setProperty("KDE_COLOR_SCHEME_PATH", filename);
      qApp->setPalette(palette);
