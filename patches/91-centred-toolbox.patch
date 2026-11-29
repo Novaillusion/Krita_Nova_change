@@ -6,8 +6,99 @@ docked at a side, the column is centred top to bottom. The toolbox is
 already sized to its tools along that direction, so it only moves when
 there is room to spare; with less room it scrolls as before.
 
+While floating, the toolbox docker is never longer than its tools need
+(KoToolBoxDocker::updateFloatingFit sets its maximum width in a row, its
+maximum height in a column, from KoToolBoxLayout's widthForHeight /
+heightForWidth at the current thickness), so an undocked row of tools does
+not stretch across empty space; it updates when the thickness, icon size or
+tools change. It can still be made shorter (then it wraps or scrolls), and
+docked it takes the dock area's size as before.
+
+diff --git a/libs/ui/toolbox/KoToolBoxDocker.cpp b/libs/ui/toolbox/KoToolBoxDocker.cpp
+index 0e1e9f5..22f9b49 100644
+--- a/libs/ui/toolbox/KoToolBoxDocker.cpp
++++ b/libs/ui/toolbox/KoToolBoxDocker.cpp
+@@ -17,6 +17,8 @@
+ #include <QAction>
+ #include <QMenu>
+ #include <QActionGroup>
++#include <QEvent>
++#include <QTimer>
+ 
+ #include <klocalizedstring.h>
+ #include <kconfiggroup.h>
+@@ -100,6 +102,8 @@ void KoToolBoxDocker::resizeEvent(QResizeEvent *event)
+     if (m_orientation == Auto) {
+         setToolBoxOrientation(width() > height() ? Qt::Horizontal : Qt::Vertical);
+     }
++    // after the scroll area has laid the tools out for the new size
++    QTimer::singleShot(0, this, &KoToolBoxDocker::updateFloatingFit);
+ }
+ 
+ void KoToolBoxDocker::updateToolBoxOrientation(Qt::DockWidgetArea area)
+@@ -173,6 +177,41 @@ void KoToolBoxDocker::setToolBoxOrientation(Qt::Orientation orientation)
+ void KoToolBoxDocker::updateFloating(bool v)
+ {
+     m_toolBox->setFloating(v);
++    updateFloatingFit();
++}
++
++bool KoToolBoxDocker::event(QEvent *event)
++{
++    // the toolbox changed size (icon size, compact mode, tools added)
++    if (event->type() == QEvent::LayoutRequest) {
++        QTimer::singleShot(0, this, &KoToolBoxDocker::updateFloatingFit);
++    }
++    return QDockWidget::event(event);
++}
++
++void KoToolBoxDocker::updateFloatingFit()
++{
++    // Krita Nova (patch 91): a floating toolbox is never longer than its
++    // tools need (a row of tools does not stretch across empty space); it
++    // can still be made shorter, then it wraps or scrolls as before. In a
++    // dock area it takes the area's size as usual.
++    if (!isFloating() || !isWindow()) {
++        if (maximumSize() != QSize(QWIDGETSIZE_MAX, QWIDGETSIZE_MAX)) {
++            setMaximumSize(QWIDGETSIZE_MAX, QWIDGETSIZE_MAX);
++        }
++        return;
++    }
++    if (m_scrollArea->orientation() == Qt::Horizontal) {
++        const int fit = width() - m_scrollArea->width() + m_scrollArea->fittingLength();
++        if (maximumWidth() != fit || maximumHeight() != QWIDGETSIZE_MAX) {
++            setMaximumSize(fit, QWIDGETSIZE_MAX);
++        }
++    } else {
++        const int fit = height() - m_scrollArea->height() + m_scrollArea->fittingLength();
++        if (maximumHeight() != fit || maximumWidth() != QWIDGETSIZE_MAX) {
++            setMaximumSize(QWIDGETSIZE_MAX, fit);
++        }
++    }
+ }
+ 
+ void KoToolBoxDocker::contextMenuEvent(QContextMenuEvent *event)
+diff --git a/libs/ui/toolbox/KoToolBoxDocker_p.h b/libs/ui/toolbox/KoToolBoxDocker_p.h
+index e9dc69d..64ab3d1 100644
+--- a/libs/ui/toolbox/KoToolBoxDocker_p.h
++++ b/libs/ui/toolbox/KoToolBoxDocker_p.h
+@@ -35,11 +35,14 @@ public:
+ 
+ protected:
+     void resizeEvent(QResizeEvent *event) override;
++    bool event(QEvent *event) override;
+     void contextMenuEvent(QContextMenuEvent *event) override;
+ 
+ protected Q_SLOTS:
+     void updateToolBoxOrientation(Qt::DockWidgetArea);
+     void updateFloating(bool);
++    /// Krita Nova (patch 91): while floating, at most as long as its tools
++    void updateFloatingFit();
+ 
+ private:
+     enum Orientation {
 diff --git a/libs/ui/toolbox/KoToolBoxScrollArea_p.h b/libs/ui/toolbox/KoToolBoxScrollArea_p.h
-index 52c63e4..e7dca7e 100644
+index 52c63e4..0095f99 100644
 --- a/libs/ui/toolbox/KoToolBoxScrollArea_p.h
 +++ b/libs/ui/toolbox/KoToolBoxScrollArea_p.h
 @@ -34,6 +34,11 @@ public:
@@ -22,3 +113,22 @@ index 52c63e4..e7dca7e 100644
  
          m_scrollPrev->setAutoRepeat(true);
          m_scrollPrev->setAutoFillBackground(true);
+@@ -76,6 +81,18 @@ public:
+         layoutItems();
+     }
+ 
++    /// Krita Nova (patch 91): the length (width in a row, height in a
++    /// column) that just fits all the tools at the current thickness,
++    /// including the scroll area's frame and margins
++    int fittingLength() const
++    {
++        const KoToolBoxLayout *l = m_toolBox->toolBoxLayout();
++        if (m_orientation == Qt::Vertical) {
++            return l->heightForWidth(viewport()->width()) + (height() - viewport()->height());
++        }
++        return l->widthForHeight(viewport()->height()) + (width() - viewport()->width());
++    }
++
+     Qt::Orientation orientation() const
+     {
+         return m_orientation;
