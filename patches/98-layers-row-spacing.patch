@@ -1,0 +1,20 @@
+Krita Nova 98 - Layers docker: room between its rows
+
+The Layers docker's rows (blending mode, opacity, the layer list, the
+buttons) were 1 px apart; now 6 px.
+
+diff --git a/plugins/dockers/layerdocker/LayerBox.cpp b/plugins/dockers/layerdocker/LayerBox.cpp
+index 8dc635c..9f0bb6c 100644
+--- a/plugins/dockers/layerdocker/LayerBox.cpp
++++ b/plugins/dockers/layerdocker/LayerBox.cpp
+@@ -216,6 +216,10 @@ LayerBox::LayerBox()
+ 
+     m_wdgLayerBox->setupUi(mainWidget);
+ 
++    // Krita Nova (patch 98): room between the blending mode, the opacity
++    // and the layer list (was 1 px)
++    m_wdgLayerBox->verticalLayout->setSpacing(6);
++
+     QStyle *newStyle = QStyleFactory::create(m_wdgLayerBox->listLayers->style()->objectName());
+     // proxy style steals the ownership of the style and deletes it later
+     LayerBoxStyle *proxyStyle = new LayerBoxStyle(newStyle);
