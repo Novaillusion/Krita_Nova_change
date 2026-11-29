@@ -7,10 +7,34 @@ buttons above and below them:
   the buttons under it add their own spacing), so it sits in the middle
   between the list and the buttons; 8 px between the field and the check
   box;
+- KisResourceItemChooser: 6 px between the tag row (the resource pack
+  name, view and storage buttons) and the list, in the vertical layout;
 - the QML ResourceView ("Search..." and "Search in tag", e.g. in the text
   tool's choosers): the same margins and spacing, and 4 px at the sides of
   the import / remove buttons row.
 
+diff --git a/libs/resourcewidgets/KisResourceItemChooser.cpp b/libs/resourcewidgets/KisResourceItemChooser.cpp
+index 56356fb..e5b07b3 100644
+--- a/libs/resourcewidgets/KisResourceItemChooser.cpp
++++ b/libs/resourcewidgets/KisResourceItemChooser.cpp
+@@ -700,6 +700,8 @@ void KisResourceItemChooser::showEvent(QShowEvent *event)
+ 
+ void KisResourceItemChooser::hideEverything()
+ {
++    // Krita Nova: the room under the tag row belongs to the vertical layout only
++    d->resourcesSplitter->setContentsMargins(0, 0, 0, 0);
+     d->horzSplitter->hide();
+     d->left->hide();
+     d->right->hide();
+@@ -731,6 +733,8 @@ void KisResourceItemChooser::applyVerticalLayout()
+     thisLayout->addWidget(d->viewModeButton, 0, 1);
+     thisLayout->addWidget(d->storagePopupButton, 0, 2);
+     thisLayout->addWidget(d->resourcesSplitter, 1, 0, 1, 3);
++    // Krita Nova: room between the tag row (resource pack name) and the list
++    d->resourcesSplitter->setContentsMargins(0, 6, 0, 0);
+     thisLayout->setRowStretch(1, 1);
+     thisLayout->addWidget(d->tagManager->tagFilterWidget(), 2, 0, 1, 3);
+     thisLayout->addWidget(d->importExportBtns, 3, 0, 1, 3);
 diff --git a/libs/resourcewidgets/KisTagFilterWidget.cpp b/libs/resourcewidgets/KisTagFilterWidget.cpp
 index dcaedb2..34ebd87 100644
 --- a/libs/resourcewidgets/KisTagFilterWidget.cpp
