@@ -6,6 +6,53 @@ They can now shrink (horizontal size policy Ignored, at least 40 px wide);
 with the Krita Nova theme their labels are then shortened with "..."
 (patch 86).
 
+diff --git a/libs/ui/thememanager.cpp b/libs/ui/thememanager.cpp
+index 2170c6e..df1ad8e 100644
+--- a/libs/ui/thememanager.cpp
++++ b/libs/ui/thememanager.cpp
+@@ -398,9 +398,18 @@ public:
+         const QSizePolicy::Policy policy = button->sizePolicy().horizontalPolicy();
+         if (!(policy & QSizePolicy::ExpandFlag) && policy != QSizePolicy::Ignored) return;
+ 
++        // the label without its keyboard accelerator: KAcceleratorManager
++        // adds '&' to button labels on its own, also to an already
++        // shortened one, which must not be taken for a new label
++        auto plain = [](QString t) {
++            t.replace(QLatin1String("&&"), QChar(0x1));
++            t.remove(QLatin1Char('&'));
++            t.replace(QChar(0x1), QLatin1Char('&'));
++            return t;
++        };
+         const QString shown = button->text();
+         QString full = button->property("_novaFullText").toString();
+-        if (full.isEmpty() || shown != button->property("_novaShownText").toString()) {
++        if (full.isEmpty() || plain(shown) != plain(button->property("_novaShownText").toString())) {
+             full = shown; // a new label
+         }
+         if (full.isEmpty()) return;
+@@ -408,17 +417,18 @@ public:
+         int available = button->width() - 32; // the style sheet's padding, border and margin
+         if (!button->icon().isNull()) available -= button->iconSize().width() + 4;
+         const QFontMetrics fm(button->font());
+-        const QString text = fm.horizontalAdvance(full) <= available
+-                ? full : fm.elidedText(full, Qt::ElideRight, qMax(0, available));
++        const QString fullPlain = plain(full);
++        const QString text = fm.horizontalAdvance(fullPlain) <= available
++                ? full : fm.elidedText(fullPlain, Qt::ElideRight, qMax(0, available));
+ 
+         const bool wasElided = button->property("_novaElided").toBool();
+         const bool elided = text != full;
+         button->setProperty("_novaFullText", full);
+         button->setProperty("_novaShownText", text);
+         button->setProperty("_novaElided", elided);
+-        if (text != shown) button->setText(text);
++        if (plain(text) != plain(shown)) button->setText(text);
+         if (elided && button->toolTip().isEmpty()) {
+-            button->setToolTip(full);
++            button->setToolTip(fullPlain);
+             button->setProperty("_novaElidedTip", true);
+         } else if (!elided && wasElided && button->property("_novaElidedTip").toBool()) {
+             button->setToolTip(QString());
 diff --git a/libs/ui/widgets/kis_preset_chooser.cpp b/libs/ui/widgets/kis_preset_chooser.cpp
 index d4a5ccf..8f7e687 100644
 --- a/libs/ui/widgets/kis_preset_chooser.cpp
