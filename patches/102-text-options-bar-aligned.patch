@@ -5,30 +5,33 @@ which puts its items at the top of their row, and the items had different
 heights, so they did not line up. Every item is now one row tall (26 px):
 the font family, the style, the font size field, the alignment and panel
 toggles (now 26 px squares), and the text colour swatch (20 px, centred
-in its row). The bar keeps 6 px from the docker's sides and 4 px from its
-top; the font family and size fields are a little wider (190 / 170 px) so
+in its row). Items and rows are 8 px apart (the toggles in a group 2 px), and
+the bar keeps 6 px from the docker's sides, top and bottom; the font family and size fields are a little wider (190 / 170 px) so
 their text is not cut.
 
 diff --git a/plugins/dockers/textproperties/qml/NovaTextOptionsBar.qml b/plugins/dockers/textproperties/qml/NovaTextOptionsBar.qml
-index 155cb86..7531109 100644
+index 155cb86..e124a8e 100644
 --- a/plugins/dockers/textproperties/qml/NovaTextOptionsBar.qml
 +++ b/plugins/dockers/textproperties/qml/NovaTextOptionsBar.qml
-@@ -20,6 +20,14 @@ import org.krita.components 1.0 as Kis
+@@ -19,7 +19,16 @@ import org.krita.components 1.0 as Kis
+  */
  Flow {
      id: root;
-     spacing: 4;
+-    spacing: 4;
 +    // Krita Nova (patch 102): every item is one row tall, so they line up
-+    // (a Flow puts items at the top of their row), and the bar keeps off
-+    // the docker's edges
++    // (a Flow puts items at the top of their row); 8 px between items and
++    // between rows, the same room as in the other dockers, 6 px from the
++    // docker's sides and 6 px above and below the rows
++    spacing: 8;
 +    property int rowHeight: 26;
 +    leftPadding: 6;
 +    rightPadding: 6;
-+    topPadding: 4;
-+    bottomPadding: 2;
++    topPadding: 6;
++    bottomPadding: 6;
  
      property TextPropertiesCanvasObserver canvasObserver: null;
      /// NovaTextPanelDock of the Character panel: text color, panels
-@@ -87,7 +95,8 @@ Flow {
+@@ -87,7 +96,8 @@ Flow {
  
      FontResourceDropdown {
          id: familyCmb;
@@ -38,7 +41,7 @@ index 155cb86..7531109 100644
          locales: canvasObserver ? canvasObserver.locales : [];
          enabled: root.props !== null;
          onActivated: {
-@@ -109,7 +118,7 @@ Flow {
+@@ -109,7 +119,7 @@ Flow {
          // takes its height from its content item, which the combo box sizes
          // from its height - outside a layout it collapsed and was drawn over
          // the family box
@@ -47,7 +50,7 @@ index 155cb86..7531109 100644
          model: stylesModel;
          textRole: "display";
          enabled: root.props !== null;
-@@ -131,7 +140,8 @@ Flow {
+@@ -131,7 +141,8 @@ Flow {
      }
  
      NovaLengthField {
@@ -57,16 +60,19 @@ index 155cb86..7531109 100644
          symbol: "tT";
          toolTipText: i18nc("@info:tooltip", "Font size");
          textProperties: root.props;
-@@ -144,6 +154,8 @@ Flow {
+@@ -142,8 +153,10 @@ Flow {
+     }
+ 
      Row {
-         spacing: 1;
+-        spacing: 1;
++        spacing: 2;
          NovaToggle {
 +            width: root.rowHeight;
 +            height: root.rowHeight;
              icon.source: "qrc:///16_light_format-justify-left.svg";
              icon.color: palette.text;
              tip: i18nc("@info:tooltip", "Align left");
-@@ -151,6 +163,8 @@ Flow {
+@@ -151,6 +164,8 @@ Flow {
              onActivated: root.setAnchor(KoSvgText.AnchorStart, KoSvgText.AlignStart);
          }
          NovaToggle {
@@ -75,7 +81,7 @@ index 155cb86..7531109 100644
              icon.source: "qrc:///16_light_format-justify-center.svg";
              icon.color: palette.text;
              tip: i18nc("@info:tooltip", "Center");
-@@ -158,6 +172,8 @@ Flow {
+@@ -158,6 +173,8 @@ Flow {
              onActivated: root.setAnchor(KoSvgText.AnchorMiddle, KoSvgText.AlignCenter);
          }
          NovaToggle {
@@ -84,7 +90,7 @@ index 155cb86..7531109 100644
              icon.source: "qrc:///16_light_format-justify-right.svg";
              icon.color: palette.text;
              tip: i18nc("@info:tooltip", "Align right");
-@@ -166,10 +182,14 @@ Flow {
+@@ -166,10 +183,14 @@ Flow {
          }
      }
  
@@ -101,14 +107,15 @@ index 155cb86..7531109 100644
          color: root.panel ? root.panel.textColor : "black";
          border.color: palette.mid;
          border.width: 1;
-@@ -184,15 +204,20 @@ Flow {
+@@ -184,15 +205,20 @@ Flow {
              id: colorHover;
          }
      }
 +    }
  
      Row {
-         spacing: 1;
+-        spacing: 1;
++        spacing: 2;
          NovaToggle {
 +            width: root.rowHeight;
 +            height: root.rowHeight;
