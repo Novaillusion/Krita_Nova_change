@@ -1,0 +1,45 @@
+Krita Nova 87 - rounded undocked dockers on Windows too
+
+Patch 23 gave undocked dockers rounded corners (8 px) and a grey outline on
+Android only. RoundedPanelPainter is now installed on every docker on every
+platform. Off Android the floating frame is only 1 px wide (patch 14 widens
+it on Android), so while a docker is undocked its contents get a small
+margin (5 px at the sides and bottom, 2 px at the top) to stay inside the
+rounded corners; docked, the margins are as before.
+
+diff --git a/libs/ui/KisMainWindow.cpp b/libs/ui/KisMainWindow.cpp
+index 5d53187..b31abe2 100644
+--- a/libs/ui/KisMainWindow.cpp
++++ b/libs/ui/KisMainWindow.cpp
+@@ -4617,10 +4617,30 @@ QDockWidget* KisMainWindow::createDockWidget(KoDockFactoryBase* factory)
+             return 0;
+         }
+ 
+-#ifdef Q_OS_ANDROID
+         // Krita Nova: rounded corners and a grey outline while undocked, like
+         // the Brush Panel (painted only while the docker is a window of its own)
++        // (patch 87: on every platform, not only on Android)
+         RoundedPanelPainter::install(dockWidget);
++#ifndef Q_OS_ANDROID
++        // Krita Nova (patch 87): off Android the floating frame is only 1 px
++        // (patch 14 widens it on Android), so while undocked the docker's
++        // contents get a small margin to stay inside the rounded corners
++        {
++            QPointer<QDockWidget> dock = dockWidget;
++            auto updateMargins = [dock](bool floating) {
++                if (!dock || !dock->widget()) return;
++                QWidget *w = dock->widget();
++                if (!w->property("_kritanova_dockMargins").isValid()) {
++                    const QMargins m = w->contentsMargins();
++                    w->setProperty("_kritanova_dockMargins", QRect(m.left(), m.top(), m.right(), m.bottom()));
++                }
++                const QRect saved = w->property("_kritanova_dockMargins").toRect();
++                const QMargins original(saved.x(), saved.y(), saved.width(), saved.height());
++                w->setContentsMargins(floating ? original + QMargins(5, 2, 5, 5) : original);
++            };
++            connect(dockWidget, &QDockWidget::topLevelChanged, dockWidget, updateMargins);
++            if (dockWidget->isFloating()) updateMargins(true);
++        }
+ #endif
+ 
+         KoDockWidgetTitleBar *titleBar = dynamic_cast<KoDockWidgetTitleBar*>(dockWidget->titleBarWidget());
