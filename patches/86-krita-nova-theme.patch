@@ -10,7 +10,8 @@ theme (any other can still be picked):
   slider spin boxes, combo boxes) with a blue focus outline, the text
   centred vertically, small chevron spin arrows (nova_spin_up/down.svg); pill-shaped
   outlined push buttons; tool buttons with a blue outline and tint when
-  checked; flat tabs; group boxes as a title over a thin line; menus
+  checked; flat tabs; group boxes as a title over a thin line; separator
+  lines (QFrame HLine / VLine) as one dark 1 px line; menus
   with rounded corners (8 px; their windows are made transparent, not on
   Android) and rounded blue highlights; thin rounded scrollbars; dark
   splitters, 8 px between docked panels; fields, buttons and tool
@@ -245,7 +246,7 @@ index 4f0a913..5d53187 100644
      d->actionManager()->updateGUI();
  
 diff --git a/libs/ui/thememanager.cpp b/libs/ui/thememanager.cpp
-index 81ca21e..2634412 100644
+index 81ca21e..e4a1230 100644
 --- a/libs/ui/thememanager.cpp
 +++ b/libs/ui/thememanager.cpp
 @@ -28,6 +28,7 @@
@@ -265,7 +266,7 @@ index 81ca21e..2634412 100644
      }
      //qDebug() << "\tresult" << themeName;
      return themeName;
-@@ -131,9 +132,246 @@ void ThemeManager::setCurrentTheme(const QString& name)
+@@ -131,9 +132,254 @@ void ThemeManager::setCurrentTheme(const QString& name)
      slotChangePalette();
  }
  
@@ -411,6 +412,14 @@ index 81ca21e..2634412 100644
 +QScrollBar::add-line, QScrollBar::sub-line { width: 0px; height: 0px; border: none; background: none; }
 +QScrollBar::add-page, QScrollBar::sub-page { background: none; }
 +
++/* separator lines: one dark line, not a sunken dark + light pair */
++QFrame[frameShape="4"] {
++    border: none; background-color: #404040; min-height: 1px; max-height: 1px;
++}
++QFrame[frameShape="5"] {
++    border: none; background-color: #404040; min-width: 1px; max-width: 1px;
++}
++
 +QMainWindow::separator { background-color: #3f3f3f; width: 8px; height: 8px; }
 +QMainWindow::separator:hover { background-color: #6a6a6a; }
 +QSplitter::handle { background-color: #3f3f3f; }
@@ -512,7 +521,7 @@ index 81ca21e..2634412 100644
          qApp->setPalette(QPalette());
          Q_EMIT signalThemeChanged();
          return;
-@@ -190,6 +428,7 @@ void ThemeManager::slotChangePalette()
+@@ -190,6 +436,7 @@ void ThemeManager::slotChangePalette()
      // hint for the style to synchronize the color scheme with the window manager/compositor
      qApp->setProperty("KDE_COLOR_SCHEME_PATH", filename);
      qApp->setPalette(palette);
