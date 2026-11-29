@@ -1,0 +1,134 @@
+Krita Nova 89 - no underlined links on the start page
+
+The welcome (start) page's links - New Image, Open Image, the recent files,
+the Community links, "DEV BUILD", the news and download links - are no
+longer underlined (KisWelcomePage.ui fonts; the "enable news" and
+"Download Krita" links' style). The "enable news" text is changed after it
+is translated, so its translations still apply.
+
+diff --git a/libs/ui/KisWelcomePageWidget.cpp b/libs/ui/KisWelcomePageWidget.cpp
+index a7d12a1..d807089 100644
+--- a/libs/ui/KisWelcomePageWidget.cpp
++++ b/libs/ui/KisWelcomePageWidget.cpp
+@@ -375,6 +375,9 @@ void KisWelcomePageWidget::slotUpdateThemeColors()
+                               .append(i18n("Powered by KDE")).append("</a>"));
+ 
+     QString translationNoFeed = i18n("You can <a href=\"ignored\" style=\"color: COLOR_PLACEHOLDER; text-decoration: underline;\">enable news</a> from krita.org in various languages with the menu above");
++    // Krita Nova (patch 89): no underlined links on the start page (replaced
++    // after translating, so the translations still match)
++    translationNoFeed.replace("text-decoration: underline", "text-decoration: none");
+     labelNoFeed->setText(translationNoFeed.replace("COLOR_PLACEHOLDER", blendedColor.name()));
+ 
+     const QColor faintTextColor = KisPaintingTweaks::blendColors(textColor, backgroundColor, 0.4);
+@@ -758,7 +761,7 @@ void KisWelcomePageWidget::updateVersionUpdaterFrame()
+             bnVersionUpdate->setVisible(true);
+         } else {
+             // build URL for label
+-            QString downloadLink = QString(" <a style=\"color: %1; text-decoration: underline\" href=\"%2?%3\">Download Krita %4</a>")
++            QString downloadLink = QString(" <a style=\"color: %1; text-decoration: none\" href=\"%2?%3\">Download Krita %4</a>")
+                     .arg(blendedColor.name())
+                     .arg(m_updaterStatus.downloadLink())
+                     .arg(analyticsString + "version-update")
+diff --git a/libs/ui/forms/KisWelcomePage.ui b/libs/ui/forms/KisWelcomePage.ui
+index 3017d04..12c21cf 100644
+--- a/libs/ui/forms/KisWelcomePage.ui
++++ b/libs/ui/forms/KisWelcomePage.ui
+@@ -208,7 +208,7 @@
+              </property>
+              <property name="font">
+               <font>
+-               <underline>true</underline>
++               <underline>false</underline>
+               </font>
+              </property>
+              <property name="cursor">
+@@ -275,7 +275,7 @@
+              </property>
+              <property name="font">
+               <font>
+-               <underline>true</underline>
++               <underline>false</underline>
+               </font>
+              </property>
+              <property name="cursor">
+@@ -425,7 +425,7 @@
+              </property>
+              <property name="font">
+               <font>
+-               <underline>true</underline>
++               <underline>false</underline>
+               </font>
+              </property>
+              <property name="cursor">
+@@ -515,7 +515,7 @@
+              </property>
+              <property name="font">
+               <font>
+-               <underline>true</underline>
++               <underline>false</underline>
+               </font>
+              </property>
+              <property name="cursor">
+@@ -605,7 +605,7 @@
+              </property>
+              <property name="font">
+               <font>
+-               <underline>true</underline>
++               <underline>false</underline>
+               </font>
+              </property>
+              <property name="cursor">
+@@ -695,7 +695,7 @@
+              </property>
+              <property name="font">
+               <font>
+-               <underline>true</underline>
++               <underline>false</underline>
+               </font>
+              </property>
+              <property name="cursor">
+@@ -782,7 +782,7 @@
+              </property>
+              <property name="font">
+               <font>
+-               <underline>true</underline>
++               <underline>false</underline>
+               </font>
+              </property>
+              <property name="cursor">
+@@ -869,7 +869,7 @@
+              </property>
+              <property name="font">
+               <font>
+-               <underline>true</underline>
++               <underline>false</underline>
+               </font>
+              </property>
+              <property name="cursor">
+@@ -956,7 +956,7 @@
+              </property>
+              <property name="font">
+               <font>
+-               <underline>true</underline>
++               <underline>false</underline>
+               </font>
+              </property>
+              <property name="cursor">
+@@ -1052,7 +1052,7 @@
+              </property>
+              <property name="font">
+               <font>
+-               <underline>true</underline>
++               <underline>false</underline>
+               </font>
+              </property>
+              <property name="cursor">
+@@ -1137,7 +1137,7 @@ recently opened documents</string>
+             </property>
+             <property name="font">
+              <font>
+-              <underline>true</underline>
++              <underline>false</underline>
+               <kerning>false</kerning>
+              </font>
+             </property>
