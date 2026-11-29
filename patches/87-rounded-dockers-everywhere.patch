@@ -14,10 +14,10 @@ Docker title bars (KoDockWidgetTitleBar) have more room: 8 px before the
 title, 6 px after the buttons and 4 px above and below (was 2, 0, 2, 0).
 
 diff --git a/libs/ui/KisMainWindow.cpp b/libs/ui/KisMainWindow.cpp
-index 5d53187..c891320 100644
+index 5d53187..2ad09fe 100644
 --- a/libs/ui/KisMainWindow.cpp
 +++ b/libs/ui/KisMainWindow.cpp
-@@ -396,6 +396,95 @@ public:
+@@ -396,6 +396,100 @@ public:
      }
  };
  
@@ -80,8 +80,13 @@ index 5d53187..c891320 100644
 +void novaApplyRoundClip(QWidget *w)
 +{
 +    if (!w) return;
-+    if (!w->property("_kritanova_roundClip").toBool()) {
-+        w->clearMask();
++    // only while the docker really is a window of its own (a docker just
++    // created, not yet put in the main window, also counts as floating, and
++    // docking it then sends no topLevelChanged())
++    QDockWidget *dock = qobject_cast<QDockWidget *>(w->parentWidget());
++    const bool floating = dock && dock->isFloating() && dock->isWindow() && dock->isVisible();
++    if (!floating) {
++        if (!w->mask().isEmpty()) w->clearMask();
 +        return;
 +    }
 +    const qreal radius = 6.0;
@@ -101,7 +106,7 @@ index 5d53187..c891320 100644
 +    using QObject::QObject;
 +    bool eventFilter(QObject *watched, QEvent *event) override
 +    {
-+        if (event->type() == QEvent::Resize) {
++        if (event->type() == QEvent::Resize || event->type() == QEvent::Show) {
 +            novaApplyRoundClip(qobject_cast<QWidget *>(watched));
 +        }
 +        return false;
@@ -113,7 +118,7 @@ index 5d53187..c891320 100644
  #ifdef Q_OS_ANDROID
  namespace {
  
-@@ -1180,56 +1269,6 @@ public:
+@@ -1180,56 +1274,6 @@ public:
      std::function<bool()> placeDocked;
  };
  
@@ -170,7 +175,7 @@ index 5d53187..c891320 100644
  /**
   * Closes the "more" popup on any press outside it. Qt closes popups on mouse
   * presses only; on the canvas (which takes touch and tablet events itself)
-@@ -4617,10 +4656,34 @@ QDockWidget* KisMainWindow::createDockWidget(KoDockFactoryBase* factory)
+@@ -4617,10 +4661,31 @@ QDockWidget* KisMainWindow::createDockWidget(KoDockFactoryBase* factory)
              return 0;
          }
  
@@ -191,17 +196,14 @@ index 5d53187..c891320 100644
 +        // rounded panel's bottom corners
 +        {
 +            QPointer<QDockWidget> dock = dockWidget;
-+            auto updateClip = [dock](bool floating) {
++            auto updateClip = [dock](bool) {
 +                if (!dock || !dock->widget()) return;
-+                QWidget *w = dock->widget();
-+                w->setProperty("_kritanova_roundClip", floating);
-+                novaApplyRoundClip(w);
++                novaApplyRoundClip(dock->widget());
 +            };
 +            if (dockWidget->widget()) {
 +                dockWidget->widget()->installEventFilter(new NovaRoundClipFilter(dockWidget->widget()));
 +            }
 +            connect(dockWidget, &QDockWidget::topLevelChanged, dockWidget, updateClip);
-+            if (dockWidget->isFloating()) updateClip(true);
 +        }
  #endif
  
