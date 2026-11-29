@@ -249,7 +249,7 @@ index 4f0a913..5d53187 100644
      d->actionManager()->updateGUI();
  
 diff --git a/libs/ui/thememanager.cpp b/libs/ui/thememanager.cpp
-index 81ca21e..ffb92a9 100644
+index 81ca21e..b2d0078 100644
 --- a/libs/ui/thememanager.cpp
 +++ b/libs/ui/thememanager.cpp
 @@ -28,6 +28,7 @@
@@ -269,7 +269,7 @@ index 81ca21e..ffb92a9 100644
      }
      //qDebug() << "\tresult" << themeName;
      return themeName;
-@@ -131,9 +132,294 @@ void ThemeManager::setCurrentTheme(const QString& name)
+@@ -131,9 +132,299 @@ void ThemeManager::setCurrentTheme(const QString& name)
      slotChangePalette();
  }
  
@@ -289,7 +289,7 @@ index 81ca21e..ffb92a9 100644
 +    border-radius: 4px;
 +    padding: 0px 7px;
 +    min-height: 22px;
-+    margin: 1px 3px;
++    margin: 2px 3px;
 +    color: #e8e8e8;
 +    selection-background-color: #3476d2;
 +}
@@ -438,7 +438,12 @@ index 81ca21e..ffb92a9 100644
 +QSlider::handle:vertical {
 +    width: 14px; height: 14px; margin: 0px -5px; border-radius: 7px; background: #e8e8e8;
 +}
-+QMenu QSlider { margin: 2px 12px; }
++QMenu QSlider { margin: 3px 12px; }
++/* fields and check boxes inside menus (the Layers docker's settings ...):
++   room between them and from the menu's edges */
++QMenu QComboBox, QMenu QAbstractSpinBox, QMenu QLineEdit { margin: 4px 8px; }
++QMenu QAbstractSpinBox QLineEdit, QMenu QComboBox QLineEdit { margin: 0px; }
++QMenu QCheckBox, QMenu QRadioButton { margin: 3px 8px; }
 +
 +/* separator lines: one dark line, not a sunken dark + light pair */
 +QFrame[frameShape="4"] {
@@ -564,7 +569,7 @@ index 81ca21e..ffb92a9 100644
          qApp->setPalette(QPalette());
          Q_EMIT signalThemeChanged();
          return;
-@@ -190,6 +476,7 @@ void ThemeManager::slotChangePalette()
+@@ -190,6 +481,7 @@ void ThemeManager::slotChangePalette()
      // hint for the style to synchronize the color scheme with the window manager/compositor
      qApp->setProperty("KDE_COLOR_SCHEME_PATH", filename);
      qApp->setPalette(palette);
