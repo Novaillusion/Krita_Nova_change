@@ -1,4 +1,4 @@
-Krita Nova 89 - no underlined links on the start page
+Krita Nova 89 - start page: no underlined links, no News column
 
 The welcome (start) page's links - New Image, Open Image, the recent files,
 the Community links, "DEV BUILD", the news and download links - are no
@@ -6,11 +6,26 @@ longer underlined (KisWelcomePage.ui fonts; the "enable news" and
 "Download Krita" links' style). The "enable news" text is changed after it
 is translated, so its translations still apply.
 
+The right-hand column (News, with Krita's update notices and the supporter
+badge) is hidden; the recent images get its room.
+
 diff --git a/libs/ui/KisWelcomePageWidget.cpp b/libs/ui/KisWelcomePageWidget.cpp
-index a7d12a1..d807089 100644
+index a7d12a1..ebc2107 100644
 --- a/libs/ui/KisWelcomePageWidget.cpp
 +++ b/libs/ui/KisWelcomePageWidget.cpp
-@@ -375,6 +375,9 @@ void KisWelcomePageWidget::slotUpdateThemeColors()
+@@ -240,6 +240,11 @@ KisWelcomePageWidget::KisWelcomePageWidget(QWidget *parent)
+     newsWidget->setVisible(m_networkIsAllowed);
+     versionNotificationLabel->setEnabled(m_networkIsAllowed);
+ 
++    // Krita Nova (patch 89): no News column on the start page (it also held
++    // Krita's update notices, which don't apply to Krita Nova); the recent
++    // images get its room
++    widgetRight->setVisible(false);
++
+     // Drop area..
+     setAcceptDrops(true);
+ }
+@@ -375,6 +380,9 @@ void KisWelcomePageWidget::slotUpdateThemeColors()
                                .append(i18n("Powered by KDE")).append("</a>"));
  
      QString translationNoFeed = i18n("You can <a href=\"ignored\" style=\"color: COLOR_PLACEHOLDER; text-decoration: underline;\">enable news</a> from krita.org in various languages with the menu above");
@@ -20,7 +35,7 @@ index a7d12a1..d807089 100644
      labelNoFeed->setText(translationNoFeed.replace("COLOR_PLACEHOLDER", blendedColor.name()));
  
      const QColor faintTextColor = KisPaintingTweaks::blendColors(textColor, backgroundColor, 0.4);
-@@ -758,7 +761,7 @@ void KisWelcomePageWidget::updateVersionUpdaterFrame()
+@@ -758,7 +766,7 @@ void KisWelcomePageWidget::updateVersionUpdaterFrame()
              bnVersionUpdate->setVisible(true);
          } else {
              // build URL for label
