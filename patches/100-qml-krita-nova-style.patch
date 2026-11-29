@@ -1,0 +1,516 @@
+Krita Nova 100 - a Qt Quick Controls style for the Krita Nova theme
+
+The QML panels (Text Properties, the Text tool options, resource
+choosers ...) used Qt Quick's Fusion style: bevelled boxes, boxed tabs,
+square buttons - unlike the widgets with the Krita Nova theme (patch 86).
+With the "Krita Nova" theme KisQQuickWidget now uses a style of its own
+(qmlmodules/widgets/KritaNovaStyle, in kritanovastyle.qrc), with Fusion as
+the fallback for every control it has no file for:
+- Button: pill shape, 1 px outline, light tint on hover / press, the
+  highlight colour when checked;
+- ToolButton: flat, tint on hover, blue outline when checked;
+- TextField, SpinBox, ComboBox: rounded dark fields (the palette's base
+  colour) with a blue focus outline, the theme's chevron arrows in the
+  same places as the widgets'; the combo box list is a rounded panel;
+- TabButton: flat tabs, the current one in the panel colour.
+The style is chosen once, before the first QML engine loads a control,
+from the theme saved in kritarc; QT_QUICK_CONTROLS_STYLE still wins. The
+"+Fusion" file selector variants (Krita's Fusion tab fix) do not apply
+with it.
+
+diff --git a/qmlmodules/widgets/CMakeLists.txt b/qmlmodules/widgets/CMakeLists.txt
+index 37b9c7a..6ae8d83 100644
+--- a/qmlmodules/widgets/CMakeLists.txt
++++ b/qmlmodules/widgets/CMakeLists.txt
+@@ -2,6 +2,7 @@ set(kritaqmlwidgets_SRCS
+     KisQQuickWidget.cpp
+     KisQQuickPopupWidget.cpp
+     kisquickwidgets.qrc
++    kritanovastyle.qrc
+ 
+ )
+ 
+@@ -15,6 +16,7 @@ target_link_libraries(kritaqmlwidgets
+         Qt::Quick
+         Qt::QuickWidgets
+         Qt::QuickControls2
++        KF${KF_MAJOR}::ConfigCore
+ )
+ 
+ set_target_properties(kritaqmlwidgets PROPERTIES
+diff --git a/qmlmodules/widgets/KisQQuickWidget.cpp b/qmlmodules/widgets/KisQQuickWidget.cpp
+index 96c82c9..f9c8b43 100644
+--- a/qmlmodules/widgets/KisQQuickWidget.cpp
++++ b/qmlmodules/widgets/KisQQuickWidget.cpp
+@@ -9,6 +9,8 @@
+ #include <QQmlEngine>
+ #include <QQmlContext>
+ #include <QQuickStyle>
++#include <KConfigGroup>
++#include <KSharedConfig>
+ #include <QQuickItem>
+ #include <QQmlFileSelector>
+ #include <QFileSelector>
+@@ -55,8 +57,19 @@ KisQQuickWidget::KisQQuickWidget(QWidget *parent): QQuickWidget(parent)
+ 
+     // Default to fusion style unless the user forces another style
+     const QString fusion = "Fusion";
+-    if (qEnvironmentVariableIsEmpty("QT_QUICK_CONTROLS_STYLE") && QQuickStyle::name() != fusion) {
+-         QQuickStyle::setStyle(fusion);
++    // Krita Nova (patch 100): with the "Krita Nova" theme, its own controls
++    // style (rounded fields, pill buttons, flat tabs), Fusion for the rest.
++    // Chosen once, before the first QML engine loads any control.
++    static bool styleChosen = false;
++    if (!styleChosen && qEnvironmentVariableIsEmpty("QT_QUICK_CONTROLS_STYLE")) {
++        styleChosen = true;
++        const QString theme = KConfigGroup(KSharedConfig::openConfig(), "theme").readEntry("Theme", "Krita Nova");
++        if (theme == QLatin1String("Krita Nova")) {
++            QQuickStyle::setStyle(QStringLiteral(":/kritanova-qml-style/KritaNova"));
++            QQuickStyle::setFallbackStyle(fusion);
++        } else if (QQuickStyle::name() != fusion) {
++            QQuickStyle::setStyle(fusion);
++        }
+     }
+ 
+     engine()->addImportPath(KoResourcePaths::getApplicationRoot() + "/lib/qml/");
+diff --git a/qmlmodules/widgets/KritaNovaStyle/Button.qml b/qmlmodules/widgets/KritaNovaStyle/Button.qml
+new file mode 100644
+index 0000000..8bb96c2
+--- /dev/null
++++ b/qmlmodules/widgets/KritaNovaStyle/Button.qml
+@@ -0,0 +1,52 @@
++/*
++ *  SPDX-FileCopyrightText: 2026 Krita Nova
++ *
++ *  SPDX-License-Identifier: GPL-2.0-or-later
++ */
++// Krita Nova (patch 100): pill-shaped push button, like the theme's widgets
++import QtQuick 2.15
++import QtQuick.Templates 2.15 as T
++import QtQuick.Controls.impl 2.15
++
++T.Button {
++    id: control
++
++    implicitWidth: Math.max(implicitBackgroundWidth + leftInset + rightInset,
++                            implicitContentWidth + leftPadding + rightPadding)
++    implicitHeight: Math.max(implicitBackgroundHeight + topInset + bottomInset,
++                             implicitContentHeight + topPadding + bottomPadding)
++
++    padding: 4
++    horizontalPadding: 12
++    spacing: 6
++    icon.width: 16
++    icon.height: 16
++    icon.color: control.palette.buttonText
++
++    contentItem: IconLabel {
++        spacing: control.spacing
++        mirrored: control.mirrored
++        display: control.display
++        icon: control.icon
++        text: control.text
++        font: control.font
++        color: control.palette.buttonText
++        opacity: control.enabled ? 1.0 : 0.45
++    }
++
++    background: Rectangle {
++        implicitWidth: 60
++        implicitHeight: 24
++        radius: height / 2
++        readonly property color ink: control.palette.buttonText
++        color: (control.checked || control.highlighted)
++               ? Qt.rgba(control.palette.highlight.r, control.palette.highlight.g, control.palette.highlight.b, 0.30)
++               : control.down ? Qt.rgba(ink.r, ink.g, ink.b, 0.16)
++               : control.hovered ? Qt.rgba(ink.r, ink.g, ink.b, 0.08)
++               : "transparent"
++        border.width: (control.flat && !control.hovered && !control.checked) ? 0 : 1
++        border.color: (control.checked || control.highlighted || control.visualFocus)
++                      ? control.palette.highlight
++                      : Qt.rgba(ink.r, ink.g, ink.b, control.enabled ? 0.45 : 0.2)
++    }
++}
+diff --git a/qmlmodules/widgets/KritaNovaStyle/ComboBox.qml b/qmlmodules/widgets/KritaNovaStyle/ComboBox.qml
+new file mode 100644
+index 0000000..79b8907
+--- /dev/null
++++ b/qmlmodules/widgets/KritaNovaStyle/ComboBox.qml
+@@ -0,0 +1,105 @@
++/*
++ *  SPDX-FileCopyrightText: 2026 Krita Nova
++ *
++ *  SPDX-License-Identifier: GPL-2.0-or-later
++ */
++// Krita Nova (patch 100): rounded dark field with the theme's chevron, and
++// a rounded list popup
++import QtQuick 2.15
++import QtQuick.Window 2.15
++import QtQuick.Templates 2.15 as T
++import QtQuick.Controls 2.15
++import QtQuick.Controls.impl 2.15
++
++T.ComboBox {
++    id: control
++
++    implicitWidth: Math.max(implicitBackgroundWidth + leftInset + rightInset,
++                            implicitContentWidth + leftPadding + rightPadding)
++    implicitHeight: Math.max(implicitBackgroundHeight + topInset + bottomInset,
++                             implicitContentHeight + topPadding + bottomPadding,
++                             implicitIndicatorHeight + topPadding + bottomPadding)
++
++    padding: 4
++    leftPadding: padding + (!control.mirrored || !indicator || !indicator.visible ? 3 : indicator.width + spacing + 6)
++    rightPadding: padding + (control.mirrored || !indicator || !indicator.visible ? 3 : indicator.width + spacing + 6)
++    spacing: 4
++
++    delegate: ItemDelegate {
++        width: ListView.view ? ListView.view.width : implicitWidth
++        text: control.textRole ? (Array.isArray(control.model) ? modelData[control.textRole] : model[control.textRole]) : modelData
++        palette.text: control.palette.text
++        palette.highlightedText: control.palette.highlightedText
++        font.weight: control.currentIndex === index ? Font.DemiBold : Font.Normal
++        highlighted: control.highlightedIndex === index
++        hoverEnabled: control.hoverEnabled
++    }
++
++    indicator: Image {
++        source: "qrc:/nova_spin_down.svg"
++        sourceSize: Qt.size(8, 5)
++        width: 8
++        height: 5
++        x: control.mirrored ? 6 : control.width - width - 6
++        y: (control.height - height) / 2
++        opacity: control.enabled ? 1.0 : 0.4
++    }
++
++    contentItem: T.TextField {
++        leftPadding: control.mirrored ? 0 : 4
++        rightPadding: control.mirrored ? 4 : 0
++        text: control.editable ? control.editText : control.displayText
++
++        enabled: control.editable
++        autoScroll: control.editable
++        readOnly: control.down
++        inputMethodHints: control.inputMethodHints
++        validator: control.validator
++        selectByMouse: control.selectTextByMouse
++
++        font: control.font
++        color: control.editable ? control.palette.text : control.palette.buttonText
++        selectionColor: control.palette.highlight
++        selectedTextColor: control.palette.highlightedText
++        verticalAlignment: Text.AlignVCenter
++        opacity: control.enabled ? 1.0 : 0.5
++    }
++
++    background: Rectangle {
++        implicitWidth: 100
++        implicitHeight: 24
++        radius: 4
++        color: control.palette.base
++        border.width: 1
++        border.color: (control.activeFocus || control.down) ? control.palette.highlight
++                      : control.hovered ? Qt.darker(control.palette.base, 1.45)
++                      : Qt.darker(control.palette.base, 1.2)
++    }
++
++    popup: T.Popup {
++        y: control.height
++        width: control.width
++        height: Math.min(contentItem.implicitHeight + topPadding + bottomPadding,
++                         control.Window.height - topMargin - bottomMargin)
++        topMargin: 6
++        bottomMargin: 6
++        padding: 4
++
++        contentItem: ListView {
++            clip: true
++            implicitHeight: contentHeight
++            model: control.delegateModel
++            currentIndex: control.highlightedIndex
++            highlightMoveDuration: 0
++
++            T.ScrollIndicator.vertical: ScrollIndicator { }
++        }
++
++        background: Rectangle {
++            radius: 6
++            color: Qt.darker(control.palette.window, 1.06)
++            border.width: 1
++            border.color: Qt.darker(control.palette.window, 1.45)
++        }
++    }
++}
+diff --git a/qmlmodules/widgets/KritaNovaStyle/SpinBox.qml b/qmlmodules/widgets/KritaNovaStyle/SpinBox.qml
+new file mode 100644
+index 0000000..7a2ad29
+--- /dev/null
++++ b/qmlmodules/widgets/KritaNovaStyle/SpinBox.qml
+@@ -0,0 +1,87 @@
++/*
++ *  SPDX-FileCopyrightText: 2026 Krita Nova
++ *
++ *  SPDX-License-Identifier: GPL-2.0-or-later
++ */
++// Krita Nova (patch 100): rounded dark field, the theme's chevrons in a
++// 16 px column 2 px from the right edge
++import QtQuick 2.15
++import QtQuick.Templates 2.15 as T
++import QtQuick.Controls.impl 2.15
++
++T.SpinBox {
++    id: control
++
++    implicitWidth: Math.max(implicitBackgroundWidth + leftInset + rightInset,
++                            contentItem.implicitWidth + leftPadding + rightPadding)
++    implicitHeight: Math.max(implicitContentHeight + topPadding + bottomPadding,
++                             implicitBackgroundHeight + topInset + bottomInset)
++
++    padding: 4
++    leftPadding: control.mirrored ? 22 : 7
++    rightPadding: control.mirrored ? 7 : 22
++
++    validator: IntValidator {
++        locale: control.locale.name
++        bottom: Math.min(control.from, control.to)
++        top: Math.max(control.from, control.to)
++    }
++
++    contentItem: TextInput {
++        z: 2
++        text: control.displayText
++        font: control.font
++        color: control.palette.text
++        selectionColor: control.palette.highlight
++        selectedTextColor: control.palette.highlightedText
++        horizontalAlignment: Qt.AlignLeft
++        verticalAlignment: Qt.AlignVCenter
++        readOnly: !control.editable
++        validator: control.validator
++        inputMethodHints: control.inputMethodHints
++        opacity: control.enabled ? 1.0 : 0.5
++    }
++
++    up.indicator: Item {
++        x: control.mirrored ? 2 : control.width - width - 2
++        y: 2
++        width: 16
++        height: (control.height - 4) / 2
++        implicitWidth: 16
++        implicitHeight: 12
++        Image {
++            anchors.centerIn: parent
++            source: "qrc:/nova_spin_up.svg"
++            sourceSize: Qt.size(8, 5)
++            width: 8
++            height: 5
++            opacity: control.enabled ? 1.0 : 0.4
++        }
++    }
++
++    down.indicator: Item {
++        x: control.mirrored ? 2 : control.width - width - 2
++        y: control.height / 2
++        width: 16
++        height: (control.height - 4) / 2
++        implicitWidth: 16
++        implicitHeight: 12
++        Image {
++            anchors.centerIn: parent
++            source: "qrc:/nova_spin_down.svg"
++            sourceSize: Qt.size(8, 5)
++            width: 8
++            height: 5
++            opacity: control.enabled ? 1.0 : 0.4
++        }
++    }
++
++    background: Rectangle {
++        implicitWidth: 100
++        implicitHeight: 24
++        radius: 4
++        color: control.palette.base
++        border.width: 1
++        border.color: control.activeFocus ? control.palette.highlight : Qt.darker(control.palette.base, 1.2)
++    }
++}
+diff --git a/qmlmodules/widgets/KritaNovaStyle/TabButton.qml b/qmlmodules/widgets/KritaNovaStyle/TabButton.qml
+new file mode 100644
+index 0000000..ebdea84
+--- /dev/null
++++ b/qmlmodules/widgets/KritaNovaStyle/TabButton.qml
+@@ -0,0 +1,40 @@
++/*
++ *  SPDX-FileCopyrightText: 2026 Krita Nova
++ *
++ *  SPDX-License-Identifier: GPL-2.0-or-later
++ */
++// Krita Nova (patch 100): flat tab, the current one in the panel colour
++import QtQuick 2.15
++import QtQuick.Templates 2.15 as T
++import QtQuick.Controls.impl 2.15
++
++T.TabButton {
++    id: control
++
++    implicitWidth: Math.max(implicitBackgroundWidth + leftInset + rightInset,
++                            implicitContentWidth + leftPadding + rightPadding)
++    implicitHeight: Math.max(implicitBackgroundHeight + topInset + bottomInset,
++                             implicitContentHeight + topPadding + bottomPadding)
++
++    padding: 5
++    horizontalPadding: 12
++    spacing: 6
++    icon.width: 16
++    icon.height: 16
++
++    contentItem: IconLabel {
++        spacing: control.spacing
++        mirrored: control.mirrored
++        display: control.display
++        icon: control.icon
++        text: control.text
++        font: control.font
++        color: control.palette.windowText
++        opacity: control.checked ? 1.0 : (control.hovered ? 0.85 : 0.65)
++    }
++
++    background: Rectangle {
++        implicitHeight: 24
++        color: control.checked ? control.palette.window : Qt.darker(control.palette.window, 1.15)
++    }
++}
+diff --git a/qmlmodules/widgets/KritaNovaStyle/TextField.qml b/qmlmodules/widgets/KritaNovaStyle/TextField.qml
+new file mode 100644
+index 0000000..b820c22
+--- /dev/null
++++ b/qmlmodules/widgets/KritaNovaStyle/TextField.qml
+@@ -0,0 +1,54 @@
++/*
++ *  SPDX-FileCopyrightText: 2026 Krita Nova
++ *
++ *  SPDX-License-Identifier: GPL-2.0-or-later
++ */
++// Krita Nova (patch 100): rounded dark field, blue outline when focused
++import QtQuick 2.15
++import QtQuick.Templates 2.15 as T
++import QtQuick.Controls.impl 2.15
++
++T.TextField {
++    id: control
++
++    implicitWidth: implicitBackgroundWidth + leftInset + rightInset
++                   || Math.max(contentWidth, placeholder.implicitWidth) + leftPadding + rightPadding
++    implicitHeight: Math.max(implicitBackgroundHeight + topInset + bottomInset,
++                             contentHeight + topPadding + bottomPadding,
++                             placeholder.implicitHeight + topPadding + bottomPadding)
++
++    padding: 4
++    leftPadding: 7
++    rightPadding: 7
++
++    color: control.palette.text
++    selectionColor: control.palette.highlight
++    selectedTextColor: control.palette.highlightedText
++    placeholderTextColor: Qt.rgba(control.palette.text.r, control.palette.text.g, control.palette.text.b, 0.5)
++    verticalAlignment: TextInput.AlignVCenter
++
++    PlaceholderText {
++        id: placeholder
++        x: control.leftPadding
++        y: control.topPadding
++        width: control.width - (control.leftPadding + control.rightPadding)
++        height: control.height - (control.topPadding + control.bottomPadding)
++
++        text: control.placeholderText
++        font: control.font
++        color: control.placeholderTextColor
++        verticalAlignment: control.verticalAlignment
++        visible: !control.length && !control.preeditText && (!control.activeFocus || control.horizontalAlignment !== Qt.AlignHCenter)
++        elide: Text.ElideRight
++        renderType: control.renderType
++    }
++
++    background: Rectangle {
++        implicitWidth: 120
++        implicitHeight: 24
++        radius: 4
++        color: control.enabled ? control.palette.base : Qt.lighter(control.palette.base, 1.1)
++        border.width: 1
++        border.color: control.activeFocus ? control.palette.highlight : Qt.darker(control.palette.base, 1.2)
++    }
++}
+diff --git a/qmlmodules/widgets/KritaNovaStyle/ToolButton.qml b/qmlmodules/widgets/KritaNovaStyle/ToolButton.qml
+new file mode 100644
+index 0000000..df1d15d
+--- /dev/null
++++ b/qmlmodules/widgets/KritaNovaStyle/ToolButton.qml
+@@ -0,0 +1,49 @@
++/*
++ *  SPDX-FileCopyrightText: 2026 Krita Nova
++ *
++ *  SPDX-License-Identifier: GPL-2.0-or-later
++ */
++// Krita Nova (patch 100): flat tool button with a blue outline when checked
++import QtQuick 2.15
++import QtQuick.Templates 2.15 as T
++import QtQuick.Controls.impl 2.15
++
++T.ToolButton {
++    id: control
++
++    implicitWidth: Math.max(implicitBackgroundWidth + leftInset + rightInset,
++                            implicitContentWidth + leftPadding + rightPadding)
++    implicitHeight: Math.max(implicitBackgroundHeight + topInset + bottomInset,
++                             implicitContentHeight + topPadding + bottomPadding)
++
++    padding: 4
++    spacing: 6
++    icon.width: 16
++    icon.height: 16
++    icon.color: control.palette.buttonText
++
++    contentItem: IconLabel {
++        spacing: control.spacing
++        mirrored: control.mirrored
++        display: control.display
++        icon: control.icon
++        text: control.text
++        font: control.font
++        color: control.palette.buttonText
++        opacity: control.enabled ? 1.0 : 0.45
++    }
++
++    background: Rectangle {
++        implicitWidth: 24
++        implicitHeight: 24
++        radius: 4
++        readonly property color ink: control.palette.buttonText
++        color: control.checked
++               ? Qt.rgba(control.palette.highlight.r, control.palette.highlight.g, control.palette.highlight.b, 0.30)
++               : control.down ? Qt.rgba(ink.r, ink.g, ink.b, 0.16)
++               : control.hovered ? Qt.rgba(ink.r, ink.g, ink.b, 0.08)
++               : "transparent"
++        border.width: control.checked ? 1 : 0
++        border.color: control.palette.highlight
++    }
++}
+diff --git a/qmlmodules/widgets/kritanovastyle.qrc b/qmlmodules/widgets/kritanovastyle.qrc
+new file mode 100644
+index 0000000..d3c26c2
+--- /dev/null
++++ b/qmlmodules/widgets/kritanovastyle.qrc
+@@ -0,0 +1,12 @@
++<!-- Krita Nova (patch 100): the Qt Quick Controls style of the Krita Nova
++     theme; controls it has no file for come from Fusion (the fallback). -->
++<RCC>
++    <qresource prefix="/kritanova-qml-style/KritaNova">
++        <file alias="Button.qml">KritaNovaStyle/Button.qml</file>
++        <file alias="ToolButton.qml">KritaNovaStyle/ToolButton.qml</file>
++        <file alias="TextField.qml">KritaNovaStyle/TextField.qml</file>
++        <file alias="TabButton.qml">KritaNovaStyle/TabButton.qml</file>
++        <file alias="ComboBox.qml">KritaNovaStyle/ComboBox.qml</file>
++        <file alias="SpinBox.qml">KritaNovaStyle/SpinBox.qml</file>
++    </qresource>
++</RCC>
