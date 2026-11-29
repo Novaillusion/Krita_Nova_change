@@ -1,0 +1,42 @@
+Krita Nova 90 - shorter, equal size fields in the rectangle / ellipse tools
+
+The Size fields of the rectangle and ellipse tools and selection tools
+(KisRectangleConstraintWidget: Width, Height, Ratio, Round X, Round Y) are
+all 150 px wide, with their lock / chain buttons right after them; they
+used to stretch across the whole Tool Options docker, the Round X / Y
+fields wider than the others.
+
+diff --git a/libs/ui/tool/kis_rectangle_constraint_widget.cpp b/libs/ui/tool/kis_rectangle_constraint_widget.cpp
+index 330e723..f6e8125 100644
+--- a/libs/ui/tool/kis_rectangle_constraint_widget.cpp
++++ b/libs/ui/tool/kis_rectangle_constraint_widget.cpp
+@@ -7,6 +7,7 @@
+ 
+ #include <kis_icon.h>
+ #include "kis_aspect_ratio_locker.h"
++#include <QBoxLayout>
+ #include "kis_signals_blocker.h"
+ #include <KConfigGroup>
+ #include <KSharedConfig>
+@@ -18,6 +19,21 @@ KisRectangleConstraintWidget::KisRectangleConstraintWidget(QWidget *parent, KisT
+ 
+     setupUi(this);
+ 
++    // Krita Nova (patch 90): the size fields are all the same, moderate width,
++    // with their lock / chain buttons right after them (they used to fill the
++    // whole docker, the round corner ones wider than the others)
++    {
++        const int fieldWidth = 150;
++        Q_FOREACH (QWidget *field, QList<QWidget *>({intWidth, intHeight, doubleRatio,
++                                                    intRoundCornersX, intRoundCornersY})) {
++            field->setFixedWidth(fieldWidth);
++        }
++        Q_FOREACH (QBoxLayout *row, QList<QBoxLayout *>({horizontalLayout, horizontalLayout_2,
++                                                        horizontalLayout_3, horizontalLayout_4})) {
++            row->addStretch(1);
++        }
++    }
++
+     connect(lockWidthButton, SIGNAL(toggled(bool)), this, SLOT(inputsChanged()));
+     connect(lockHeightButton, SIGNAL(toggled(bool)), this, SLOT(inputsChanged()));
+     connect(lockRatioButton, SIGNAL(toggled(bool)), this, SLOT(inputsChanged()));

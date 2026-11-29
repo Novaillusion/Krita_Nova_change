@@ -7,7 +7,8 @@ theme (any other can still be picked):
   selection (52,118,210);
 - a style sheet set with it (ThemeManager::slotChangePalette) and removed
   for any other theme: rounded dark fields (line edits, spin boxes and
-  slider spin boxes, combo boxes) with a blue focus outline; pill-shaped
+  slider spin boxes, combo boxes) with a blue focus outline, the text
+  centred vertically, small chevron spin arrows (nova_spin_up/down.svg); pill-shaped
   outlined push buttons; tool buttons with a blue outline and tint when
   checked; flat tabs; group boxes as a title over a thin line; menus
   with rounded corners (8 px; their windows are made transparent, not on
@@ -154,6 +155,33 @@ index 0000000..9062461
 +inactiveBlend=75,71,67
 +inactiveForeground=128,127,125
 +
+diff --git a/krita/pics/svg/nova_spin_down.svg b/krita/pics/svg/nova_spin_down.svg
+new file mode 100644
+index 0000000..906c15e
+--- /dev/null
++++ b/krita/pics/svg/nova_spin_down.svg
+@@ -0,0 +1 @@
++<svg xmlns="http://www.w3.org/2000/svg" width="8" height="5" viewBox="0 0 8 5"><!-- Krita Nova: spin box arrow --><path d="M0.6 0.6 4 4 7.4 0.6" fill="none" stroke="#d8d8d8" stroke-width="1.3" stroke-linecap="round" stroke-linejoin="round"/></svg>
+diff --git a/krita/pics/svg/nova_spin_up.svg b/krita/pics/svg/nova_spin_up.svg
+new file mode 100644
+index 0000000..e9e3e00
+--- /dev/null
++++ b/krita/pics/svg/nova_spin_up.svg
+@@ -0,0 +1 @@
++<svg xmlns="http://www.w3.org/2000/svg" width="8" height="5" viewBox="0 0 8 5"><!-- Krita Nova: spin box arrow --><path d="M0.6 4.4 4 1 7.4 4.4" fill="none" stroke="#d8d8d8" stroke-width="1.3" stroke-linecap="round" stroke-linejoin="round"/></svg>
+diff --git a/krita/pics/svg/svg-icons.qrc b/krita/pics/svg/svg-icons.qrc
+index 40e26a7..5d05de7 100644
+--- a/krita/pics/svg/svg-icons.qrc
++++ b/krita/pics/svg/svg-icons.qrc
+@@ -4,6 +4,8 @@
+ -->
+ <RCC>
+     <qresource prefix="/">
++        <file>nova_spin_up.svg</file>
++        <file>nova_spin_down.svg</file>
+         <file>dark_reselect.svg</file>
+         <file>light_reselect.svg</file>
+         <file>dark_layers-select-all.svg</file>
 diff --git a/libs/ui/KisApplication.cpp b/libs/ui/KisApplication.cpp
 index cfb2869..1d229c7 100644
 --- a/libs/ui/KisApplication.cpp
@@ -202,7 +230,7 @@ index 4f0a913..5d53187 100644
      d->actionManager()->updateGUI();
  
 diff --git a/libs/ui/thememanager.cpp b/libs/ui/thememanager.cpp
-index 81ca21e..0c61808 100644
+index 81ca21e..9a80234 100644
 --- a/libs/ui/thememanager.cpp
 +++ b/libs/ui/thememanager.cpp
 @@ -109,7 +109,7 @@ QString ThemeManager::currentThemeName() const
@@ -214,7 +242,7 @@ index 81ca21e..0c61808 100644
      }
      //qDebug() << "\tresult" << themeName;
      return themeName;
-@@ -131,9 +131,193 @@ void ThemeManager::setCurrentTheme(const QString& name)
+@@ -131,9 +131,211 @@ void ThemeManager::setCurrentTheme(const QString& name)
      slotChangePalette();
  }
  
@@ -232,7 +260,8 @@ index 81ca21e..0c61808 100644
 +    background-color: #434343;
 +    border: 1px solid #383838;
 +    border-radius: 4px;
-+    padding: 3px 7px;
++    padding: 0px 7px;
++    min-height: 22px;
 +    margin: 1px 3px;
 +    color: #e8e8e8;
 +    selection-background-color: #3476d2;
@@ -245,6 +274,23 @@ index 81ca21e..0c61808 100644
 +QAbstractSpinBox QLineEdit, QComboBox QLineEdit {
 +    background: transparent; border: none; padding: 0px; margin: 0px; border-radius: 0px;
 +}
++QAbstractSpinBox { padding-right: 18px; }
++QAbstractSpinBox::up-button, QAbstractSpinBox::down-button {
++    subcontrol-origin: border; width: 16px; border: none; background: transparent;
++}
++QAbstractSpinBox::up-button { subcontrol-position: top right; margin: 2px 2px 0px 0px; }
++QAbstractSpinBox::down-button { subcontrol-position: bottom right; margin: 0px 2px 2px 0px; }
++QAbstractSpinBox::up-button:hover, QAbstractSpinBox::down-button:hover {
++    background: #5a5a5a; border-radius: 3px;
++}
++QAbstractSpinBox::up-arrow { image: url(:/nova_spin_up.svg); width: 8px; height: 5px; }
++QAbstractSpinBox::down-arrow { image: url(:/nova_spin_down.svg); width: 8px; height: 5px; }
++QAbstractSpinBox::up-arrow:disabled, QAbstractSpinBox::up-arrow:off,
++QAbstractSpinBox::down-arrow:disabled, QAbstractSpinBox::down-arrow:off { image: none; }
++QAbstractSpinBox[buttonSymbols="2"] { padding-right: 7px; }
++KisSliderSpinBox, KisDoubleSliderSpinBox { padding: 0px 4px; }
++KisSliderSpinBox::up-button, KisSliderSpinBox::down-button,
++KisDoubleSliderSpinBox::up-button, KisDoubleSliderSpinBox::down-button { width: 0px; }
 +QComboBox::drop-down { border: none; width: 18px; }
 +QComboBox QAbstractItemView {
 +    background-color: #4a4a4a; border: 1px solid #383838;
@@ -408,7 +454,7 @@ index 81ca21e..0c61808 100644
          qApp->setPalette(QPalette());
          Q_EMIT signalThemeChanged();
          return;
-@@ -190,6 +374,7 @@ void ThemeManager::slotChangePalette()
+@@ -190,6 +392,7 @@ void ThemeManager::slotChangePalette()
      // hint for the style to synchronize the color scheme with the window manager/compositor
      qApp->setProperty("KDE_COLOR_SCHEME_PATH", filename);
      qApp->setPalette(palette);
