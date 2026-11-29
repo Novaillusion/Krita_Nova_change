@@ -14,7 +14,9 @@ theme (any other can still be picked):
   checked; flat tabs; group boxes as a title over a thin line; separator
   lines (QFrame HLine / VLine) as one dark 1 px line; menus
   with rounded corners (8 px; their windows are made transparent, not on
-  Android) and rounded blue highlights; thin rounded scrollbars; dark
+  Android) and rounded blue highlights and their section headers kept (no QMenu::separator
+  rule); the rounded menu panel is painted by the theme's event filter, also
+  for menus with a style of their own (the Tag menu); round-handled sliders; thin rounded scrollbars; dark
   splitters, 8 px between docked panels; fields, buttons and tool
   buttons keep a few pixels of room around them and inside. On Android fields and buttons are at least 30 px tall.
 A style sheet given with -stylesheet is left alone.
@@ -247,7 +249,7 @@ index 4f0a913..5d53187 100644
      d->actionManager()->updateGUI();
  
 diff --git a/libs/ui/thememanager.cpp b/libs/ui/thememanager.cpp
-index 81ca21e..109d059 100644
+index 81ca21e..f93acb0 100644
 --- a/libs/ui/thememanager.cpp
 +++ b/libs/ui/thememanager.cpp
 @@ -28,6 +28,7 @@
@@ -267,7 +269,7 @@ index 81ca21e..109d059 100644
      }
      //qDebug() << "\tresult" << themeName;
      return themeName;
-@@ -131,9 +132,260 @@ void ThemeManager::setCurrentTheme(const QString& name)
+@@ -131,9 +132,292 @@ void ThemeManager::setCurrentTheme(const QString& name)
      slotChangePalette();
  }
  
@@ -400,7 +402,8 @@ index 81ca21e..109d059 100644
 +QMenu::item { padding: 4px 24px 4px 24px; border-radius: 4px; }
 +QMenu::item:selected { background-color: #3476d2; color: #ffffff; }
 +QMenu::item:disabled { color: #8c8c8c; }
-+QMenu::separator { height: 1px; background: #404040; margin: 4px 8px; }
++/* no QMenu::separator rule: with one, Qt draws a menu's section headers
++   ("Display", "Icon Size" ...) as bare lines without their text */
 +
 +QToolTip {
 +    background-color: #3a3a3a; color: #ececec;
@@ -418,6 +421,22 @@ index 81ca21e..109d059 100644
 +QScrollBar::handle:hover { background: #8e8e8e; }
 +QScrollBar::add-line, QScrollBar::sub-line { width: 0px; height: 0px; border: none; background: none; }
 +QScrollBar::add-page, QScrollBar::sub-page { background: none; }
++
++/* sliders (the icon size slider in the resource menus ...) */
++QSlider:horizontal { min-height: 20px; }
++QSlider::groove:horizontal { height: 4px; border-radius: 2px; background: #3a3a3a; }
++QSlider::sub-page:horizontal { height: 4px; border-radius: 2px; background: #3476d2; }
++QSlider::handle:horizontal {
++    width: 14px; height: 14px; margin: -5px 0px; border-radius: 7px; background: #e8e8e8;
++}
++QSlider::handle:horizontal:hover { background: #ffffff; }
++QSlider:vertical { min-width: 20px; }
++QSlider::groove:vertical { width: 4px; border-radius: 2px; background: #3a3a3a; }
++QSlider::add-page:vertical { width: 4px; border-radius: 2px; background: #3476d2; }
++QSlider::handle:vertical {
++    width: 14px; height: 14px; margin: 0px -5px; border-radius: 7px; background: #e8e8e8;
++}
++QMenu QSlider { margin: 2px 12px; }
 +
 +/* separator lines: one dark line, not a sunken dark + light pair */
 +QFrame[frameShape="4"] {
@@ -478,6 +497,21 @@ index 81ca21e..109d059 100644
 +            if (button && button->popupMode() == QToolButton::MenuButtonPopup) {
 +                button->setPopupMode(QToolButton::DelayedPopup);
 +            }
++        } else if (event->type() == QEvent::Paint) {
++#ifndef Q_OS_ANDROID
++            // the rounded panel behind every rounded menu, also for menus
++            // with a style of their own that skips the style sheet (the
++            // Tag menu of the resource dockers); the menu paints its items on
++            // top, and the style sheet's own background where it applies
++            QMenu *menu = qobject_cast<QMenu *>(watched);
++            if (menu && menu->property("novaRounded").toBool()) {
++                QPainter p(menu);
++                p.setRenderHint(QPainter::Antialiasing, true);
++                p.setPen(QPen(QColor(0x38, 0x38, 0x38), 1.0));
++                p.setBrush(QColor(0x4e, 0x4e, 0x4e));
++                p.drawRoundedRect(QRectF(menu->rect()).adjusted(0.5, 0.5, -0.5, -0.5), 8.0, 8.0);
++            }
++#endif
 +        } else if (event->type() == QEvent::Show) {
 +            // also for buttons made split buttons after they were polished
 +            QToolButton *button = qobject_cast<QToolButton *>(watched);
@@ -528,7 +562,7 @@ index 81ca21e..109d059 100644
          qApp->setPalette(QPalette());
          Q_EMIT signalThemeChanged();
          return;
-@@ -190,6 +442,7 @@ void ThemeManager::slotChangePalette()
+@@ -190,6 +474,7 @@ void ThemeManager::slotChangePalette()
      // hint for the style to synchronize the color scheme with the window manager/compositor
      qApp->setProperty("KDE_COLOR_SCHEME_PATH", filename);
      qApp->setPalette(palette);
