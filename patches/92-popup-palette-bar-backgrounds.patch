@@ -1,0 +1,57 @@
+Krita Nova 92 - pop-up palette: bottom bar buttons with a background
+
+The pop-up palette's bottom bar (Mirror Canvas, Canvas Only, the zoom
+slider, 100 %, Fit to View) had no background of its own and could hardly
+be seen over some paintings. The buttons and the slider now have a solid
+rounded background in the window colour with a thin outline (the
+highlight colour on hover, filled with it when pressed or on), and a
+little more room between them. Colours come from the palette, so they
+follow the theme.
+
+diff --git a/libs/ui/kis_popup_palette.cpp b/libs/ui/kis_popup_palette.cpp
+index 9bb0655..c0b80ea 100644
+--- a/libs/ui/kis_popup_palette.cpp
++++ b/libs/ui/kis_popup_palette.cpp
+@@ -237,7 +237,41 @@ KisPopupPalette::KisPopupPalette(KisViewManager* viewManager, KisCoordinatesConv
+     
+     slotUpdateIcons();
+ 
+-    hLayout->setSpacing(2);
++    // Krita Nova (patch 92): the bottom bar's buttons and zoom slider get a
++    // solid, rounded background, so they stay visible over any painting
++    m_bottomBarWidget->setStyleSheet(QStringLiteral(
++        "QToolButton, QPushButton {"
++        "  background-color: palette(window);"
++        "  border: 1px solid palette(mid);"
++        "  border-radius: 17px;"
++        "  color: palette(window-text);"
++        "  padding: 0px 10px;"
++        "  margin: 0px;"
++        "}"
++        "QToolButton { padding: 0px; }"
++        "QToolButton:hover, QPushButton:hover { border-color: palette(highlight); }"
++        "QToolButton:pressed, QPushButton:pressed,"
++        "QToolButton:checked, QPushButton:checked {"
++        "  background-color: palette(highlight); color: palette(highlighted-text);"
++        "}"
++        "QSlider {"
++        "  background-color: palette(window);"
++        "  border: 1px solid palette(mid);"
++        "  border-radius: 17px;"
++        "  padding: 0px 12px;"
++        "}"
++        "QSlider::groove:horizontal {"
++        "  height: 4px; border-radius: 2px; background: palette(mid);"
++        "}"
++        "QSlider::sub-page:horizontal {"
++        "  height: 4px; border-radius: 2px; background: palette(highlight);"
++        "}"
++        "QSlider::handle:horizontal {"
++        "  width: 14px; height: 14px; margin: -5px 0px; border-radius: 7px;"
++        "  background: palette(window-text);"
++        "}"));
++
++    hLayout->setSpacing(6);
+     hLayout->setContentsMargins(0, 6, 0, 0);
+     hLayout->addWidget(mirrorMode);
+     hLayout->addWidget(canvasOnlyButton);
