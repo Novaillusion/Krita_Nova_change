@@ -1,11 +1,13 @@
 Krita Nova 97 - slider spin boxes: a gap before the spin arrows
 
 With a style sheet (the Krita Nova theme), the slider bar of Krita's
-slider spin boxes (KisSliderSpinBox, KisDoubleSliderSpinBox) ends 4 px
-before the spin arrows, so a full (100 %) bar no longer touches them.
+slider spin boxes (KisSliderSpinBox, KisDoubleSliderSpinBox) ends 3 px
+before the spin arrows' buttons, so a full (100 %) bar no longer touches
+them: 7 px from the bar to the arrows, the same as from the arrows to the
+right edge.
 
 diff --git a/libs/widgetutils/kis_slider_spin_box_p.h b/libs/widgetutils/kis_slider_spin_box_p.h
-index 791ce83..4021aa7 100644
+index 791ce83..cda5846 100644
 --- a/libs/widgetutils/kis_slider_spin_box_p.h
 +++ b/libs/widgetutils/kis_slider_spin_box_p.h
 @@ -424,6 +424,12 @@ public:
@@ -16,7 +18,7 @@ index 791ce83..4021aa7 100644
 +        // keep a gap between the slider bar and the spin arrows, so a full
 +        // (100 %) bar does not touch them
 +        if (!qApp->styleSheet().isEmpty() && m_q->buttonSymbols() != QAbstractSpinBox::NoButtons) {
-+            rect.adjust(0, 0, -4, 0);
++            rect.adjust(0, 0, -3, 0); // 3 + 4 (in the arrow button) = 7 px, as from the arrows to the right edge
 +        }
          // Set the rect
          if (isSoftRangeValid() && m_softRangeViewMode == SoftRangeViewMode_ShowBothRanges) {
