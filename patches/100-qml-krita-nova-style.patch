@@ -7,17 +7,38 @@ With the "Krita Nova" theme KisQQuickWidget now uses a style of its own
 (qmlmodules/widgets/KritaNovaStyle, in kritanovastyle.qrc), with Fusion as
 the fallback for every control it has no file for:
 - Button: pill shape, 1 px outline, light tint on hover / press, the
-  highlight colour when checked;
+  highlight colour when checked; buttons with an icon or a one- or
+  two-letter label (align, bold, italic ...) are small rounded squares
+  with little padding, so their icons fit;
 - ToolButton: flat, tint on hover, blue outline when checked;
 - TextField, SpinBox, ComboBox: rounded dark fields (the palette's base
   colour) with a blue focus outline, the theme's chevron arrows in the
   same places as the widgets'; the combo box list is a rounded panel;
 - TabButton: flat tabs, the current one in the panel colour.
+The Text Properties docker's contents keep 6 px from its edges (the
+docker's widget margins, patch 87, do not reach into QML).
 The style is chosen once, before the first QML engine loads a control,
 from the theme saved in kritarc; QT_QUICK_CONTROLS_STYLE still wins. The
 "+Fusion" file selector variants (Krita's Fusion tab fix) do not apply
 with it.
 
+diff --git a/plugins/dockers/textproperties/qml/TextProperties.qml b/plugins/dockers/textproperties/qml/TextProperties.qml
+index dc49471..53512ae 100644
+--- a/plugins/dockers/textproperties/qml/TextProperties.qml
++++ b/plugins/dockers/textproperties/qml/TextProperties.qml
+@@ -77,6 +77,12 @@ Control {
+         anchors.right: parent.right;
+         anchors.left: parent.left;
+         anchors.top: tabs.bottom;
++        // Krita Nova (patch 100): room from the docker's edges, like the
++        // widget dockers (the docker's own margins can't reach into QML)
++        anchors.leftMargin: 6;
++        anchors.rightMargin: 6;
++        anchors.bottomMargin: 6;
++        anchors.topMargin: 4;
+ 
+         TextPropertyBaseList {
+             id: paragraphPropertyList;
 diff --git a/qmlmodules/widgets/CMakeLists.txt b/qmlmodules/widgets/CMakeLists.txt
 index 37b9c7a..6ae8d83 100644
 --- a/qmlmodules/widgets/CMakeLists.txt
@@ -75,10 +96,10 @@ index 96c82c9..f9c8b43 100644
      engine()->addImportPath(KoResourcePaths::getApplicationRoot() + "/lib/qml/");
 diff --git a/qmlmodules/widgets/KritaNovaStyle/Button.qml b/qmlmodules/widgets/KritaNovaStyle/Button.qml
 new file mode 100644
-index 0000000..8bb96c2
+index 0000000..21b6a92
 --- /dev/null
 +++ b/qmlmodules/widgets/KritaNovaStyle/Button.qml
-@@ -0,0 +1,52 @@
+@@ -0,0 +1,57 @@
 +/*
 + *  SPDX-FileCopyrightText: 2026 Krita Nova
 + *
@@ -97,8 +118,13 @@ index 0000000..8bb96c2
 +    implicitHeight: Math.max(implicitBackgroundHeight + topInset + bottomInset,
 +                             implicitContentHeight + topPadding + bottomPadding)
 +
++    // icon buttons and one- or two-letter buttons (align, B, I ...) are
++    // small rounded squares; text buttons are pills with room at the sides
++    readonly property bool novaCompact: control.icon.source.toString() !== ""
++                                        || control.icon.name !== ""
++                                        || control.text.length <= 2
 +    padding: 4
-+    horizontalPadding: 12
++    horizontalPadding: novaCompact ? 4 : 12
 +    spacing: 6
 +    icon.width: 16
 +    icon.height: 16
@@ -118,7 +144,7 @@ index 0000000..8bb96c2
 +    background: Rectangle {
 +        implicitWidth: 60
 +        implicitHeight: 24
-+        radius: height / 2
++        radius: control.novaCompact ? 4 : height / 2
 +        readonly property color ink: control.palette.buttonText
 +        color: (control.checked || control.highlighted)
 +               ? Qt.rgba(control.palette.highlight.r, control.palette.highlight.g, control.palette.highlight.b, 0.30)
