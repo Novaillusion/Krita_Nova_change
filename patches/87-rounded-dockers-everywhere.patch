@@ -1,4 +1,4 @@
-Krita Nova 87 - rounded undocked dockers on Windows too
+Krita Nova 87 - rounded undocked dockers on Windows too, roomier docker titles
 
 Patch 23 gave undocked dockers rounded corners (8 px) and a grey outline on
 Android only. RoundedPanelPainter is now installed on every docker on every
@@ -6,6 +6,9 @@ platform. Off Android the floating frame is only 1 px wide (patch 14 widens
 it on Android), so while a docker is undocked its contents get a small
 margin (5 px at the sides and bottom, 2 px at the top) to stay inside the
 rounded corners; docked, the margins are as before.
+
+Docker title bars (KoDockWidgetTitleBar) have more room: 8 px before the
+title, 6 px after the buttons and 4 px above and below (was 2, 0, 2, 0).
 
 diff --git a/libs/ui/KisMainWindow.cpp b/libs/ui/KisMainWindow.cpp
 index 5d53187..b31abe2 100644
@@ -43,3 +46,17 @@ index 5d53187..b31abe2 100644
  #endif
  
          KoDockWidgetTitleBar *titleBar = dynamic_cast<KoDockWidgetTitleBar*>(dockWidget->titleBarWidget());
+diff --git a/libs/widgets/KoDockWidgetTitleBar.cpp b/libs/widgets/KoDockWidgetTitleBar.cpp
+index e98e32a..d34d1d3 100644
+--- a/libs/widgets/KoDockWidgetTitleBar.cpp
++++ b/libs/widgets/KoDockWidgetTitleBar.cpp
+@@ -72,7 +72,8 @@ KoDockWidgetTitleBar::KoDockWidgetTitleBar(QDockWidget* dockWidget)
+     d->titleLabel->setSizePolicy(sizePolicy);
+ 
+     QHBoxLayout *layout = new QHBoxLayout(this);
+-    layout->setContentsMargins(2, 0, 2, 0);
++    // Krita Nova (patch 87): room around the title (was 2, 0, 2, 0)
++    layout->setContentsMargins(8, 4, 6, 4);
+     layout->setSpacing(SPACING);
+     layout->addWidget(d->lockButton);
+     layout->addWidget(d->titleLabel, 1);
