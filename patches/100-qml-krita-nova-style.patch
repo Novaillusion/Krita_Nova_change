@@ -85,10 +85,10 @@ index 37b9c7a..6ae8d83 100644
  
  set_target_properties(kritaqmlwidgets PROPERTIES
 diff --git a/qmlmodules/widgets/KisQQuickWidget.cpp b/qmlmodules/widgets/KisQQuickWidget.cpp
-index 96c82c9..f9c8b43 100644
+index f1bbec8..06c7709 100644
 --- a/qmlmodules/widgets/KisQQuickWidget.cpp
 +++ b/qmlmodules/widgets/KisQQuickWidget.cpp
-@@ -9,6 +9,8 @@
+@@ -10,6 +10,8 @@
  #include <QQmlEngine>
  #include <QQmlContext>
  #include <QQuickStyle>
@@ -97,7 +97,7 @@ index 96c82c9..f9c8b43 100644
  #include <QQuickItem>
  #include <QQmlFileSelector>
  #include <QFileSelector>
-@@ -55,8 +57,19 @@ KisQQuickWidget::KisQQuickWidget(QWidget *parent): QQuickWidget(parent)
+@@ -56,8 +58,19 @@ KisQQuickWidget::KisQQuickWidget(QWidget *parent): QQuickWidget(parent)
  
      // Default to fusion style unless the user forces another style
      const QString fusion = "Fusion";
