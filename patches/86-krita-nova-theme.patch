@@ -10,7 +10,7 @@ theme (any other can still be picked):
   outlined push buttons; tool buttons with a blue outline and tint when
   checked; flat tabs; group boxes as a title over a thin line; plain
   menus with rounded blue highlights; thin rounded scrollbars; dark
-  splitters. On Android fields and buttons are at least 30 px tall.
+  splitters, 8 px between docked panels. On Android fields and buttons are at least 30 px tall.
 A style sheet given with -stylesheet is left alone.
 
 diff --git a/krita/data/themes/CMakeLists.txt b/krita/data/themes/CMakeLists.txt
@@ -199,7 +199,7 @@ index 4f0a913..5d53187 100644
      d->actionManager()->updateGUI();
  
 diff --git a/libs/ui/thememanager.cpp b/libs/ui/thememanager.cpp
-index 81ca21e..6eb8738 100644
+index 81ca21e..c22c683 100644
 --- a/libs/ui/thememanager.cpp
 +++ b/libs/ui/thememanager.cpp
 @@ -109,7 +109,7 @@ QString ThemeManager::currentThemeName() const
@@ -211,7 +211,7 @@ index 81ca21e..6eb8738 100644
      }
      //qDebug() << "\tresult" << themeName;
      return themeName;
-@@ -131,9 +131,149 @@ void ThemeManager::setCurrentTheme(const QString& name)
+@@ -131,9 +131,150 @@ void ThemeManager::setCurrentTheme(const QString& name)
      slotChangePalette();
  }
  
@@ -323,7 +323,8 @@ index 81ca21e..6eb8738 100644
 +QScrollBar::add-line, QScrollBar::sub-line { width: 0px; height: 0px; border: none; background: none; }
 +QScrollBar::add-page, QScrollBar::sub-page { background: none; }
 +
-+QMainWindow::separator { background-color: #1e1e1e; width: 3px; height: 3px; }
++QMainWindow::separator { background-color: #1e1e1e; width: 8px; height: 8px; }
++QMainWindow::separator:hover { background-color: #3a3a3a; }
 +QSplitter::handle { background-color: #1e1e1e; }
 +)QSS")
 +#ifdef Q_OS_ANDROID
@@ -361,7 +362,7 @@ index 81ca21e..6eb8738 100644
          qApp->setPalette(QPalette());
          Q_EMIT signalThemeChanged();
          return;
-@@ -190,6 +330,7 @@ void ThemeManager::slotChangePalette()
+@@ -190,6 +331,7 @@ void ThemeManager::slotChangePalette()
      // hint for the style to synchronize the color scheme with the window manager/compositor
      qApp->setProperty("KDE_COLOR_SCHEME_PATH", filename);
      qApp->setPalette(palette);
