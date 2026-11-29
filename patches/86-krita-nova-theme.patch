@@ -249,7 +249,7 @@ index 4f0a913..5d53187 100644
      d->actionManager()->updateGUI();
  
 diff --git a/libs/ui/thememanager.cpp b/libs/ui/thememanager.cpp
-index 81ca21e..f93acb0 100644
+index 81ca21e..fb38c16 100644
 --- a/libs/ui/thememanager.cpp
 +++ b/libs/ui/thememanager.cpp
 @@ -28,6 +28,7 @@
@@ -269,7 +269,7 @@ index 81ca21e..f93acb0 100644
      }
      //qDebug() << "\tresult" << themeName;
      return themeName;
-@@ -131,9 +132,292 @@ void ThemeManager::setCurrentTheme(const QString& name)
+@@ -131,9 +132,294 @@ void ThemeManager::setCurrentTheme(const QString& name)
      slotChangePalette();
  }
  
@@ -301,6 +301,8 @@ index 81ca21e..f93acb0 100644
 +QAbstractSpinBox QLineEdit, QComboBox QLineEdit {
 +    background: transparent; border: none; padding: 0px; margin: 0px; border-radius: 0px;
 +}
++/* the spin box's own padding does not move its text field: inset the text */
++QAbstractSpinBox QLineEdit { padding-left: 5px; }
 +QAbstractSpinBox { padding-right: 18px; }
 +QAbstractSpinBox::up-button, QAbstractSpinBox::down-button {
 +    subcontrol-origin: border; width: 16px; border: none; background: transparent;
@@ -562,7 +564,7 @@ index 81ca21e..f93acb0 100644
          qApp->setPalette(QPalette());
          Q_EMIT signalThemeChanged();
          return;
-@@ -190,6 +474,7 @@ void ThemeManager::slotChangePalette()
+@@ -190,6 +476,7 @@ void ThemeManager::slotChangePalette()
      // hint for the style to synchronize the color scheme with the window manager/compositor
      qApp->setProperty("KDE_COLOR_SCHEME_PATH", filename);
      qApp->setPalette(palette);
