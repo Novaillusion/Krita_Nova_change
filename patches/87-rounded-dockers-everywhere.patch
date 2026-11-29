@@ -2,7 +2,7 @@ Krita Nova 87 - rounded undocked dockers on Windows too, roomier docker titles
 
 Patch 23 gave undocked dockers rounded corners (8 px) and a grey outline on
 Android only. RoundedPanelPainter is now installed on every docker on every
-platform. Off Android the floating frame is only 1 px wide (patch 14 widens
+platform (it moves out of KisMainWindow.cpp's Android-only part). Off Android the floating frame is only 1 px wide (patch 14 widens
 it on Android), so while a docker is undocked its contents get a small
 margin (5 px at the sides and bottom, 2 px at the top) to stay inside the
 rounded corners; docked, the margins are as before.
@@ -11,10 +11,127 @@ Docker title bars (KoDockWidgetTitleBar) have more room: 8 px before the
 title, 6 px after the buttons and 4 px above and below (was 2, 0, 2, 0).
 
 diff --git a/libs/ui/KisMainWindow.cpp b/libs/ui/KisMainWindow.cpp
-index 5d53187..b31abe2 100644
+index 5d53187..ba70458 100644
 --- a/libs/ui/KisMainWindow.cpp
 +++ b/libs/ui/KisMainWindow.cpp
-@@ -4617,10 +4617,30 @@ QDockWidget* KisMainWindow::createDockWidget(KoDockFactoryBase* factory)
+@@ -396,6 +396,61 @@ public:
+     }
+ };
+ 
++// Krita Nova (patch 87): outside the Android-only part below, for the
++// rounded undocked dockers on every platform
++namespace {
++
++/**
++ * Rounded corners and a grey outline for a floating window (the Brush Panel
++ * and its "more" popup). The window gets a translucent background and this
++ * filter paints the rounded panel instead of the widget's own background and
++ * frame; the children paint on top of it as usual.
++ */
++class RoundedPanelPainter : public QObject
++{
++public:
++    static void install(QWidget *window, qreal radius = 8.0)
++    {
++        window->setAttribute(Qt::WA_TranslucentBackground, true);
++        window->setAutoFillBackground(false);
++        window->installEventFilter(new RoundedPanelPainter(window, radius));
++    }
++
++protected:
++    bool eventFilter(QObject *watched, QEvent *event) override
++    {
++        if (event->type() != QEvent::Paint) return false;
++        QWidget *widget = static_cast<QWidget *>(watched);
++        // only as a window of its own (a docker while it is floating)
++        if (!widget->isWindow()) return false;
++        QPainter p(widget);
++        p.setRenderHint(QPainter::Antialiasing, true);
++        p.setCompositionMode(QPainter::CompositionMode_Source);
++        p.fillRect(widget->rect(), Qt::transparent);
++        p.setCompositionMode(QPainter::CompositionMode_SourceOver);
++
++        QColor outline = widget->palette().color(QPalette::WindowText);
++        outline.setAlpha(110); // grey on dark and on light themes
++        const qreal pen = 1.5;
++        const QRectF r = QRectF(widget->rect()).adjusted(pen / 2, pen / 2, -pen / 2, -pen / 2);
++        p.setPen(QPen(outline, pen));
++        p.setBrush(widget->palette().color(QPalette::Window));
++        // Krita Nova (patch 61): square while docked to an edge of the window
++        const qreal radius = widget->property("_kritanova_squareCorners").toBool() ? 0.0 : m_radius;
++        if (radius > 0.0) {
++            p.drawRoundedRect(r, radius, radius);
++        } else {
++            p.drawRect(r);
++        }
++        return true; // no square background or frame from the widget itself
++    }
++
++private:
++    RoundedPanelPainter(QObject *parent, qreal radius) : QObject(parent), m_radius(radius) {}
++    qreal m_radius {8.0};
++
++} // namespace
++
+ #ifdef Q_OS_ANDROID
+ namespace {
+ 
+@@ -1180,54 +1235,6 @@ public:
+     std::function<bool()> placeDocked;
+ };
+ 
+-/**
+- * Rounded corners and a grey outline for a floating window (the Brush Panel
+- * and its "more" popup). The window gets a translucent background and this
+- * filter paints the rounded panel instead of the widget's own background and
+- * frame; the children paint on top of it as usual.
+- */
+-class RoundedPanelPainter : public QObject
+-{
+-public:
+-    static void install(QWidget *window, qreal radius = 8.0)
+-    {
+-        window->setAttribute(Qt::WA_TranslucentBackground, true);
+-        window->setAutoFillBackground(false);
+-        window->installEventFilter(new RoundedPanelPainter(window, radius));
+-    }
+-
+-protected:
+-    bool eventFilter(QObject *watched, QEvent *event) override
+-    {
+-        if (event->type() != QEvent::Paint) return false;
+-        QWidget *widget = static_cast<QWidget *>(watched);
+-        // only as a window of its own (a docker while it is floating)
+-        if (!widget->isWindow()) return false;
+-        QPainter p(widget);
+-        p.setRenderHint(QPainter::Antialiasing, true);
+-        p.setCompositionMode(QPainter::CompositionMode_Source);
+-        p.fillRect(widget->rect(), Qt::transparent);
+-        p.setCompositionMode(QPainter::CompositionMode_SourceOver);
+-
+-        QColor outline = widget->palette().color(QPalette::WindowText);
+-        outline.setAlpha(110); // grey on dark and on light themes
+-        const qreal pen = 1.5;
+-        const QRectF r = QRectF(widget->rect()).adjusted(pen / 2, pen / 2, -pen / 2, -pen / 2);
+-        p.setPen(QPen(outline, pen));
+-        p.setBrush(widget->palette().color(QPalette::Window));
+-        // Krita Nova (patch 61): square while docked to an edge of the window
+-        const qreal radius = widget->property("_kritanova_squareCorners").toBool() ? 0.0 : m_radius;
+-        if (radius > 0.0) {
+-            p.drawRoundedRect(r, radius, radius);
+-        } else {
+-            p.drawRect(r);
+-        }
+-        return true; // no square background or frame from the widget itself
+-    }
+-
+-private:
+-    RoundedPanelPainter(QObject *parent, qreal radius) : QObject(parent), m_radius(radius) {}
+-    qreal m_radius {8.0};
+ };
+ 
+ /**
+@@ -4617,10 +4624,30 @@ QDockWidget* KisMainWindow::createDockWidget(KoDockFactoryBase* factory)
              return 0;
          }
  
