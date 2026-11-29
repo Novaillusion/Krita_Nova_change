@@ -1,0 +1,93 @@
+Krita Nova 99 - brush tool options: the Delay check box lined up
+
+In the brush tool's smoothing options (Stabilizer) the Delay check box sat
+at the end of the label column, unlike the other check boxes (Finish line,
+Stabilize Sensors, Smooth Pressure ...) at the start of the value column.
+It is now in the value column, in front of the Delay slider (both in one
+row widget, which is shown / hidden with the Stabilizer options).
+
+diff --git a/plugins/tools/basictools/kis_tool_brush.cc b/plugins/tools/basictools/kis_tool_brush.cc
+index b9572c9..13bc650 100644
+--- a/plugins/tools/basictools/kis_tool_brush.cc
++++ b/plugins/tools/basictools/kis_tool_brush.cc
+@@ -144,7 +144,7 @@ void KisToolBrush::slotSetSmoothingType(int index)
+         showControl(m_sliderTailAggressiveness, false);
+         showControl(m_chkSmoothPressure, false);
+         showControl(m_chkUseScalableDistance, false);
+-        showControl(m_sliderDelayDistance, false);
++        showControl(m_sliderDelayDistance->parentWidget(), false);
+         showControl(m_chkFinishStabilizedCurve, false);
+         showControl(m_chkStabilizeSensors, false);
+         break;
+@@ -158,7 +158,7 @@ void KisToolBrush::slotSetSmoothingType(int index)
+         showControl(m_sliderTailAggressiveness, false);
+         showControl(m_chkSmoothPressure, false);
+         showControl(m_chkUseScalableDistance, false);
+-        showControl(m_sliderDelayDistance, false);
++        showControl(m_sliderDelayDistance->parentWidget(), false);
+         showControl(m_chkFinishStabilizedCurve, false);
+         showControl(m_chkStabilizeSensors, false);
+         break;
+@@ -172,7 +172,7 @@ void KisToolBrush::slotSetSmoothingType(int index)
+         showControl(m_sliderTailAggressiveness, true);
+         showControl(m_chkSmoothPressure, true);
+         showControl(m_chkUseScalableDistance, true);
+-        showControl(m_sliderDelayDistance, false);
++        showControl(m_sliderDelayDistance->parentWidget(), false);
+         showControl(m_chkFinishStabilizedCurve, false);
+         showControl(m_chkStabilizeSensors, false);
+         break;
+@@ -185,7 +185,7 @@ void KisToolBrush::slotSetSmoothingType(int index)
+         m_distanceAspectButton->setVisible(true);
+         showControl(m_sliderTailAggressiveness, false);
+         showControl(m_chkSmoothPressure, false);
+-        showControl(m_sliderDelayDistance, true);
++        showControl(m_sliderDelayDistance->parentWidget(), true);
+         showControl(m_chkFinishStabilizedCurve, true);
+         showControl(m_chkStabilizeSensors, true);
+ 
+@@ -203,7 +203,7 @@ void KisToolBrush::slotSetSmoothingType(int index)
+         showControl(m_sliderTailAggressiveness, false);
+         showControl(m_chkSmoothPressure, false);
+         showControl(m_chkUseScalableDistance, false);
+-        showControl(m_sliderDelayDistance, false);
++        showControl(m_sliderDelayDistance->parentWidget(), false);
+         showControl(m_chkFinishStabilizedCurve, false);
+         showControl(m_chkStabilizeSensors, false);
+     }
+@@ -484,26 +484,27 @@ QWidget * KisToolBrush::createOptionWidget()
+     m_chkFinishStabilizedCurve->setMinimumHeight(m_cmbSmoothingType->sizeHint().height()-3);
+ 
+     // Delay Distance for Stabilizer
++    // Krita Nova (patch 99): the check box is in the value column, in front
++    // of the slider, lined up with the other check boxes (it used to sit at
++    // the end of the label column)
++    QLabel* delayLabel = new QLabel(i18n("Delay:"), optionsWidget);
+     QWidget* delayWidget = new QWidget(optionsWidget);
+     QHBoxLayout* delayLayout = new QHBoxLayout(delayWidget);
+     delayLayout->setContentsMargins(0,0,0,0);
+-    delayLayout->setSpacing(1);
+-    QLabel* delayLabel = new QLabel(i18n("Delay:"), optionsWidget);
+-    delayLabel->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Fixed);
+-    delayLayout->addWidget(delayLabel);
+-    m_chkDelayDistance = new QCheckBox(optionsWidget);
+-    m_chkDelayDistance->setLayoutDirection(Qt::RightToLeft);
++    delayLayout->setSpacing(6);
++    m_chkDelayDistance = new QCheckBox(delayWidget);
+     delayWidget->setToolTip(i18n("Delay the brush stroke to make the line smoother"));
+     connect(m_chkDelayDistance, SIGNAL(toggled(bool)), this, SLOT(setUseDelayDistance(bool)));
+     delayLayout->addWidget(m_chkDelayDistance);
+-    m_sliderDelayDistance = new KisDoubleSliderSpinBox(optionsWidget);
++    m_sliderDelayDistance = new KisDoubleSliderSpinBox(delayWidget);
+     m_sliderDelayDistance->setToolTip(i18n("Radius where the brush is blocked"));
+     m_sliderDelayDistance->setRange(0, 500);
+     m_sliderDelayDistance->setExponentRatio(3.0); // help pick smaller values
+     m_sliderDelayDistance->setSuffix(i18n(" px"));
+     connect(m_sliderDelayDistance, SIGNAL(valueChanged(qreal)), SLOT(setDelayDistance(qreal)));
++    delayLayout->addWidget(m_sliderDelayDistance, 1);
+ 
+-    addOptionWidgetOption(m_sliderDelayDistance, delayWidget);
++    addOptionWidgetOption(delayWidget, delayLabel);
+     addOptionWidgetOption(m_chkFinishStabilizedCurve, new QLabel(i18n("Finish line:"), optionsWidget));
+ 
+     m_sliderDelayDistance->setValue(smoothingOptions()->delayDistance());
