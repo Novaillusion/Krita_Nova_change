@@ -2,7 +2,7 @@
   Krita Nova MSI installer (WiX Toolset v5).
 
   Built by .github/workflows/windows.yml from the unpacked portable package:
-    wix build krita-nova.wxs -arch x64 -ext WixToolset.UI.wixext -d AppDir=<package dir> -d Version=<a.b.c> -d ProductCode=<new GUID> -o KritaNova.msi
+    wix build krita-nova.wxs -arch x64 -ext WixToolset.UI.wixext -loc krita-nova.wxl -d AppDir=<package dir> -d Version=<a.b.c> -d ProductCode=<new GUID> -o KritaNova.msi
 
   - A setup wizard lets you pick the install folder (default
     "C:\Program Files\Krita Nova"); updates reuse the folder of the
@@ -39,9 +39,20 @@
     <!-- A newer build over an installed one is an update: Welcome -> "Ready to
          update" -> Update, in the same folder (no license or folder page).
          Running the same build again shows Windows' Repair / Remove page. -->
+    <!-- the wording of the titles (krita-nova.wxl): "Installing" or "Updating";
+         a single text, as WixUI's own "Update" mode shows its title on top of
+         the "Installing" one during a major upgrade -->
+    <Property Id="NOVAVERB" Value="Installing" />
+    <Property Id="NOVAVERBLOWER" Value="install" />
+    <Property Id="NOVAPAST" Value="installed" />
+    <SetProperty Id="NOVAVERB" Value="Updating" After="FindRelatedProducts" Sequence="both"
+                 Condition="WIX_UPGRADE_DETECTED" />
+    <SetProperty Id="NOVAVERBLOWER" Value="update" After="FindRelatedProducts" Sequence="both"
+                 Condition="WIX_UPGRADE_DETECTED" />
+    <SetProperty Id="NOVAPAST" Value="updated" After="FindRelatedProducts" Sequence="both"
+                 Condition="WIX_UPGRADE_DETECTED" />
+
     <UI>
-      <Publish Dialog="WelcomeDlg" Control="Next" Property="WixUI_InstallMode" Value="Update"
-               Condition="WIX_UPGRADE_DETECTED" Order="98" />
       <Publish Dialog="WelcomeDlg" Control="Next" Event="NewDialog" Value="VerifyReadyDlg"
                Condition="WIX_UPGRADE_DETECTED" Order="99" />
       <Publish Dialog="VerifyReadyDlg" Control="Back" Event="NewDialog" Value="WelcomeDlg"

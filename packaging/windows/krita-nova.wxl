@@ -1,0 +1,10 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Krita Nova installer texts: "Installing" / "Ready to install" become
+     "Updating" / "Ready to update" when a build is installed over an older
+     one (NOVAVERB / NOVAVERBLOWER in krita-nova.wxs). -->
+<WixLocalization Culture="en-US" xmlns="http://wixtoolset.org/schemas/v4/wxl">
+  <String Id="ProgressDlgTitleInstalling" Value="{\WixUI_Font_Title}[NOVAVERB] [ProductName]" />
+  <String Id="ProgressDlgTextInstalling" Value="Please wait while [ProductName] is being [NOVAPAST]." />
+  <String Id="VerifyReadyDlgInstallTitle" Value="{\WixUI_Font_Title}Ready to [NOVAVERBLOWER] [ProductName]" />
+  <String Id="VerifyReadyDlgInstallText" Value="Click Install to [NOVAVERBLOWER] [ProductName]. Click Back to review or change the installation settings. Click Cancel to exit the wizard." />
+</WixLocalization>
