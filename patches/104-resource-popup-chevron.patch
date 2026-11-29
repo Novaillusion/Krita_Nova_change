@@ -1,0 +1,113 @@
+Krita Nova 104 - resource drop-downs: a chevron instead of the folder icon
+
+The resource fields of the QML panels (Kis.ResourcePopup: the font family
+of Text Properties and of the Text tool's options bar, the style preset
+field ...) showed a folder icon on the right. They now look like the
+combo boxes next to them: the down chevron (qrc:/nova_spin_down.svg) 6 px
+from the right edge, in one rounded box with a blue outline when focused
+or open. The text field inside no longer draws a box of its own
+(InformingTextInput.showFrame, still shown for warnings) and its text
+starts 7 px from the edge.
+
+diff --git a/qmlmodules/components/qml/InformingTextInput.qml b/qmlmodules/components/qml/InformingTextInput.qml
+index 6487b07..93cce4f 100644
+--- a/qmlmodules/components/qml/InformingTextInput.qml
++++ b/qmlmodules/components/qml/InformingTextInput.qml
+@@ -70,6 +70,14 @@ TextField {
+     */
+     property color warnColorBorder: theme.window.negativeTextColor;
+ 
++    /*
++        \qmlproperty showFrame
++        Krita Nova (patch 104): whether the field draws its own border and
++        background; off where it sits inside another field's box (the
++        resource popups). Warnings still show.
++    */
++    property bool showFrame: true;
++
+     /*
+         \qmlproperty warningTimeOut
+         The time out till it shows the warning. This is 2000 ms by default
+@@ -101,7 +109,7 @@ TextField {
+     background: Rectangle {
+         id: bgColor;
+         radius: 1;
+-        color: theme.view.backgroundColor;
++        color: root.showFrame ? theme.view.backgroundColor : "transparent";
+         WarningOverlay {
+             id: warningOverlay;
+             anchors.fill: parent;
+@@ -117,7 +125,7 @@ TextField {
+             anchors.fill: parent;
+             color: "transparent";
+             radius: bgColor.radius;
+-            border.width: 1;
++            border.width: (root.showFrame || warningOverlay.warn) ? 1 : 0;
+             border.color: warningOverlay.warn? root.warnColorBorder: root.activeFocus ? theme.view.focusColor : backgroundBorderColor;
+         }
+     }
+diff --git a/qmlmodules/components/qml/ResourcePopup.qml b/qmlmodules/components/qml/ResourcePopup.qml
+index ac8986c..9cceb1c 100644
+--- a/qmlmodules/components/qml/ResourcePopup.qml
++++ b/qmlmodules/components/qml/ResourcePopup.qml
+@@ -77,8 +77,8 @@ Button {
+     topPadding: 0;
+     bottomPadding: 0;
+     spacing: padding;
+-    leftPadding:  (resourceCmb.mirrored ? padding + indicator.width + spacing : 0);
+-    rightPadding: (!resourceCmb.mirrored ? padding + indicator.width + spacing : 0);
++    leftPadding:  (resourceCmb.mirrored ? indicator.width + 12 : 1);
++    rightPadding: (!resourceCmb.mirrored ? indicator.width + 12 : 1);
+ 
+     Kis.ThemedControl {
+         id: palControl;
+@@ -92,6 +92,8 @@ Button {
+ 
+     contentItem: Kis.InformingTextInput {
+         id: textInput;
++        showFrame: false; // Krita Nova (patch 104): the popup's own box frames it
++        leftPadding: 7;
+ 
+         warnColor: palControl.theme.window.neutralBackgroundColor;
+         warnColorBorder: palControl.theme.window.neutralTextColor;
+@@ -160,18 +162,31 @@ Button {
+         }
+     }
+ 
++    // Krita Nova (patch 104): a drop-down chevron like the combo boxes'
++    // (it was a folder icon), 6 px from the right edge
+     indicator: Image {
+         id: imgIndicator
+-        x: Math.round(resourceCmb.mirrored ? resourceCmb.padding : resourceCmb.width - width - resourceCmb.padding);
+-        y: Math.round(resourceCmb.topPadding + (resourceCmb.availableHeight - height) / 2);
+-        source: resourceCmb.palette.button.hslLightness < 0.5? "qrc:///light_groupOpened.svg": "qrc:///dark_groupOpened.svg";
++        x: Math.round(resourceCmb.mirrored ? 6 : resourceCmb.width - width - 6);
++        y: Math.round((resourceCmb.height - height) / 2);
++        source: "qrc:/nova_spin_down.svg";
+         // Setting the source size is required for proper high-DPI scaling.
+-        // Qt automatically multiplies the size with the display scaling.
+-        sourceSize.width: 12;
+-        sourceSize.height: 12;
+-        width: 12;
+-        height: 12;
+-        clip: true;
++        sourceSize.width: 8;
++        sourceSize.height: 5;
++        width: 8;
++        height: 5;
++        opacity: resourceCmb.enabled ? 1.0 : 0.4;
++    }
++
++    // ... and the box of a combo box around it
++    background: Rectangle {
++        implicitWidth: 100;
++        implicitHeight: 24;
++        radius: 4;
++        color: resourceCmb.palette.base;
++        border.width: 1;
++        border.color: (resourceCmb.activeFocus || resourceCmbPopup.opened) ? resourceCmb.palette.highlight
++                      : resourceCmb.hovered ? Qt.darker(resourceCmb.palette.base, 1.45)
++                      : Qt.darker(resourceCmb.palette.base, 1.2);
+     }
+ 
+     onClicked: {
