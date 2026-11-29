@@ -11,10 +11,10 @@ Docker title bars (KoDockWidgetTitleBar) have more room: 8 px before the
 title, 6 px after the buttons and 4 px above and below (was 2, 0, 2, 0).
 
 diff --git a/libs/ui/KisMainWindow.cpp b/libs/ui/KisMainWindow.cpp
-index 5d53187..ba70458 100644
+index 5d53187..f73ed2c 100644
 --- a/libs/ui/KisMainWindow.cpp
 +++ b/libs/ui/KisMainWindow.cpp
-@@ -396,6 +396,61 @@ public:
+@@ -396,6 +396,62 @@ public:
      }
  };
  
@@ -70,13 +70,14 @@ index 5d53187..ba70458 100644
 +private:
 +    RoundedPanelPainter(QObject *parent, qreal radius) : QObject(parent), m_radius(radius) {}
 +    qreal m_radius {8.0};
++};
 +
 +} // namespace
 +
  #ifdef Q_OS_ANDROID
  namespace {
  
-@@ -1180,54 +1235,6 @@ public:
+@@ -1180,56 +1236,6 @@ public:
      std::function<bool()> placeDocked;
  };
  
@@ -128,10 +129,12 @@ index 5d53187..ba70458 100644
 -private:
 -    RoundedPanelPainter(QObject *parent, qreal radius) : QObject(parent), m_radius(radius) {}
 -    qreal m_radius {8.0};
- };
- 
+-};
+-
  /**
-@@ -4617,10 +4624,30 @@ QDockWidget* KisMainWindow::createDockWidget(KoDockFactoryBase* factory)
+  * Closes the "more" popup on any press outside it. Qt closes popups on mouse
+  * presses only; on the canvas (which takes touch and tablet events itself)
+@@ -4617,10 +4623,30 @@ QDockWidget* KisMainWindow::createDockWidget(KoDockFactoryBase* factory)
              return 0;
          }
  
