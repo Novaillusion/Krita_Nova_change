@@ -1,0 +1,153 @@
+Krita Nova 88 - pill-shaped buttons in the Text tool's options
+
+The Text tool's options are QML (SvgTextToolOptions.qml), which the Krita
+Nova theme's style sheet (patch 86) does not reach. Its buttons (Open Text
+Properties, Type Setting Mode, Edit SVG Source, Glyph Palette and the
+text type buttons) now have the same pill shape: a fully rounded 1 px
+outline in the button text colour, a light tint on hover / press, the
+highlight colour when checked.
+
+diff --git a/plugins/tools/svgtexttool/SvgTextToolOptions.qml b/plugins/tools/svgtexttool/SvgTextToolOptions.qml
+index 78283d7..d0aed9f 100644
+--- a/plugins/tools/svgtexttool/SvgTextToolOptions.qml
++++ b/plugins/tools/svgtexttool/SvgTextToolOptions.qml
+@@ -135,6 +135,19 @@ Control {
+         }
+ 
+         Button {
++            // Krita Nova (patch 88): pill-shaped, like the theme's push buttons
++            background: Rectangle {
++                implicitWidth: 80;
++                implicitHeight: 26;
++                radius: height / 2;
++                color: parent.checked ? Qt.rgba(parent.palette.highlight.r, parent.palette.highlight.g, parent.palette.highlight.b, 0.30)
++                     : parent.down ? Qt.rgba(parent.palette.buttonText.r, parent.palette.buttonText.g, parent.palette.buttonText.b, 0.16)
++                     : parent.hovered ? Qt.rgba(parent.palette.buttonText.r, parent.palette.buttonText.g, parent.palette.buttonText.b, 0.08)
++                     : "transparent";
++                border.width: 1;
++                border.color: parent.checked ? parent.palette.highlight
++                            : Qt.rgba(parent.palette.buttonText.r, parent.palette.buttonText.g, parent.palette.buttonText.b, parent.enabled ? 0.45 : 0.2);
++            }
+             id: btnTextProperties;
+             text: i18nc("@label:button", "Open Text Properties");
+             checkable: false;
+@@ -199,6 +212,19 @@ Control {
+             Layout.fillWidth: true;
+         }
+         Button {
++            // Krita Nova (patch 88): pill-shaped, like the theme's push buttons
++            background: Rectangle {
++                implicitWidth: 80;
++                implicitHeight: 26;
++                radius: height / 2;
++                color: parent.checked ? Qt.rgba(parent.palette.highlight.r, parent.palette.highlight.g, parent.palette.highlight.b, 0.30)
++                     : parent.down ? Qt.rgba(parent.palette.buttonText.r, parent.palette.buttonText.g, parent.palette.buttonText.b, 0.16)
++                     : parent.hovered ? Qt.rgba(parent.palette.buttonText.r, parent.palette.buttonText.g, parent.palette.buttonText.b, 0.08)
++                     : "transparent";
++                border.width: 1;
++                border.color: parent.checked ? parent.palette.highlight
++                            : Qt.rgba(parent.palette.buttonText.r, parent.palette.buttonText.g, parent.palette.buttonText.b, parent.enabled ? 0.45 : 0.2);
++            }
+             id: btnTypeSettingMode;
+             text: i18nc("@label:button", "Type Setting Mode");
+             checkable: true;
+@@ -225,6 +251,19 @@ Control {
+         }
+ 
+         Button {
++            // Krita Nova (patch 88): pill-shaped, like the theme's push buttons
++            background: Rectangle {
++                implicitWidth: 80;
++                implicitHeight: 26;
++                radius: height / 2;
++                color: parent.checked ? Qt.rgba(parent.palette.highlight.r, parent.palette.highlight.g, parent.palette.highlight.b, 0.30)
++                     : parent.down ? Qt.rgba(parent.palette.buttonText.r, parent.palette.buttonText.g, parent.palette.buttonText.b, 0.16)
++                     : parent.hovered ? Qt.rgba(parent.palette.buttonText.r, parent.palette.buttonText.g, parent.palette.buttonText.b, 0.08)
++                     : "transparent";
++                border.width: 1;
++                border.color: parent.checked ? parent.palette.highlight
++                            : Qt.rgba(parent.palette.buttonText.r, parent.palette.buttonText.g, parent.palette.buttonText.b, parent.enabled ? 0.45 : 0.2);
++            }
+             id: btnEditSource;
+             text: i18nc("@label:button", "Edit SVG Source");
+             onClicked: {
+@@ -239,6 +278,19 @@ Control {
+             }
+         }
+         Button {
++            // Krita Nova (patch 88): pill-shaped, like the theme's push buttons
++            background: Rectangle {
++                implicitWidth: 80;
++                implicitHeight: 26;
++                radius: height / 2;
++                color: parent.checked ? Qt.rgba(parent.palette.highlight.r, parent.palette.highlight.g, parent.palette.highlight.b, 0.30)
++                     : parent.down ? Qt.rgba(parent.palette.buttonText.r, parent.palette.buttonText.g, parent.palette.buttonText.b, 0.16)
++                     : parent.hovered ? Qt.rgba(parent.palette.buttonText.r, parent.palette.buttonText.g, parent.palette.buttonText.b, 0.08)
++                     : "transparent";
++                border.width: 1;
++                border.color: parent.checked ? parent.palette.highlight
++                            : Qt.rgba(parent.palette.buttonText.r, parent.palette.buttonText.g, parent.palette.buttonText.b, parent.enabled ? 0.45 : 0.2);
++            }
+             id: btnGlyphPalette;
+             text: i18nc("@label:button", "Glyph Palette");
+             onClicked: {
+@@ -284,6 +336,19 @@ Control {
+         }
+ 
+         Button {
++            // Krita Nova (patch 88): pill-shaped, like the theme's push buttons
++            background: Rectangle {
++                implicitWidth: 80;
++                implicitHeight: 26;
++                radius: height / 2;
++                color: parent.checked ? Qt.rgba(parent.palette.highlight.r, parent.palette.highlight.g, parent.palette.highlight.b, 0.30)
++                     : parent.down ? Qt.rgba(parent.palette.buttonText.r, parent.palette.buttonText.g, parent.palette.buttonText.b, 0.16)
++                     : parent.hovered ? Qt.rgba(parent.palette.buttonText.r, parent.palette.buttonText.g, parent.palette.buttonText.b, 0.08)
++                     : "transparent";
++                border.width: 1;
++                border.color: parent.checked ? parent.palette.highlight
++                            : Qt.rgba(parent.palette.buttonText.r, parent.palette.buttonText.g, parent.palette.buttonText.b, parent.enabled ? 0.45 : 0.2);
++            }
+             id: btnPreFormatted;
+             property int type: SvgTextToolOptionsManager.PreformattedText;
+             text: i18nc("@label:button", "Preformatted");
+@@ -302,6 +367,19 @@ Control {
+             palette: convertButtonPalette.palette;
+         }
+         Button {
++            // Krita Nova (patch 88): pill-shaped, like the theme's push buttons
++            background: Rectangle {
++                implicitWidth: 80;
++                implicitHeight: 26;
++                radius: height / 2;
++                color: parent.checked ? Qt.rgba(parent.palette.highlight.r, parent.palette.highlight.g, parent.palette.highlight.b, 0.30)
++                     : parent.down ? Qt.rgba(parent.palette.buttonText.r, parent.palette.buttonText.g, parent.palette.buttonText.b, 0.16)
++                     : parent.hovered ? Qt.rgba(parent.palette.buttonText.r, parent.palette.buttonText.g, parent.palette.buttonText.b, 0.08)
++                     : "transparent";
++                border.width: 1;
++                border.color: parent.checked ? parent.palette.highlight
++                            : Qt.rgba(parent.palette.buttonText.r, parent.palette.buttonText.g, parent.palette.buttonText.b, parent.enabled ? 0.45 : 0.2);
++            }
+             id: btnInlineWrapped;
+             text: i18nc("@label:button", "Inline Wrapped");
+             property int type: SvgTextToolOptionsManager.InlineWrap;
+@@ -317,6 +395,19 @@ Control {
+             palette: convertButtonPalette.palette;
+         }
+         Button {
++            // Krita Nova (patch 88): pill-shaped, like the theme's push buttons
++            background: Rectangle {
++                implicitWidth: 80;
++                implicitHeight: 26;
++                radius: height / 2;
++                color: parent.checked ? Qt.rgba(parent.palette.highlight.r, parent.palette.highlight.g, parent.palette.highlight.b, 0.30)
++                     : parent.down ? Qt.rgba(parent.palette.buttonText.r, parent.palette.buttonText.g, parent.palette.buttonText.b, 0.16)
++                     : parent.hovered ? Qt.rgba(parent.palette.buttonText.r, parent.palette.buttonText.g, parent.palette.buttonText.b, 0.08)
++                     : "transparent";
++                border.width: 1;
++                border.color: parent.checked ? parent.palette.highlight
++                            : Qt.rgba(parent.palette.buttonText.r, parent.palette.buttonText.g, parent.palette.buttonText.b, parent.enabled ? 0.45 : 0.2);
++            }
+             id: btnPrepositioned;
+             text: i18nc("@label:button", "Pre-positioned");
+             property int type: SvgTextToolOptionsManager.PrePositionedText;
