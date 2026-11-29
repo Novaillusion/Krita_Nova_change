@@ -14,10 +14,10 @@ Docker title bars (KoDockWidgetTitleBar) have more room: 8 px before the
 title, 6 px after the buttons and 4 px above and below (was 2, 0, 2, 0).
 
 diff --git a/libs/ui/KisMainWindow.cpp b/libs/ui/KisMainWindow.cpp
-index 5d53187..afdd700 100644
+index 5d53187..c891320 100644
 --- a/libs/ui/KisMainWindow.cpp
 +++ b/libs/ui/KisMainWindow.cpp
-@@ -396,6 +396,92 @@ public:
+@@ -396,6 +396,95 @@ public:
      }
  };
  
@@ -85,11 +85,14 @@ index 5d53187..afdd700 100644
 +        return;
 +    }
 +    const qreal radius = 6.0;
-+    QPainterPath path;
-+    path.addRoundedRect(QRectF(w->rect()), radius, radius);
-+    // keep the top square: only the bottom corners are rounded
-+    path.addRect(QRectF(0, 0, w->width(), w->height() / 2.0));
-+    w->setMask(QRegion(path.simplified().toFillPolygon().toPolygon()));
++    QPainterPath rounded;
++    rounded.addRoundedRect(QRectF(w->rect()), radius, radius);
++    // the rounded shape plus the whole top half (only the bottom corners are
++    // rounded), as a union of regions: one path with both shapes would use
++    // the odd-even rule and cut the overlapping top half away
++    const QRegion region = QRegion(rounded.toFillPolygon().toPolygon())
++            .united(QRegion(0, 0, w->width(), w->height() / 2 + 1));
++    w->setMask(region);
 +}
 +
 +class NovaRoundClipFilter : public QObject
@@ -110,7 +113,7 @@ index 5d53187..afdd700 100644
  #ifdef Q_OS_ANDROID
  namespace {
  
-@@ -1180,56 +1266,6 @@ public:
+@@ -1180,56 +1269,6 @@ public:
      std::function<bool()> placeDocked;
  };
  
@@ -167,7 +170,7 @@ index 5d53187..afdd700 100644
  /**
   * Closes the "more" popup on any press outside it. Qt closes popups on mouse
   * presses only; on the canvas (which takes touch and tablet events itself)
-@@ -4617,10 +4653,34 @@ QDockWidget* KisMainWindow::createDockWidget(KoDockFactoryBase* factory)
+@@ -4617,10 +4656,34 @@ QDockWidget* KisMainWindow::createDockWidget(KoDockFactoryBase* factory)
              return 0;
          }
  
