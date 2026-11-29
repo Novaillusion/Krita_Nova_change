@@ -8,7 +8,8 @@ theme (any other can still be picked):
 - a style sheet set with it (ThemeManager::slotChangePalette) and removed
   for any other theme: rounded dark fields (line edits, spin boxes and
   slider spin boxes, combo boxes) with a blue focus outline, the text
-  centred vertically, small chevron spin arrows (nova_spin_up/down.svg); pill-shaped
+  centred vertically, small chevron arrows (nova_spin_up/down.svg) for
+  spin boxes and combo boxes alike, in the same 16 px column at the right; pill-shaped
   outlined push buttons; tool buttons with a blue outline and tint when
   checked; flat tabs; group boxes as a title over a thin line; separator
   lines (QFrame HLine / VLine) as one dark 1 px line; menus
@@ -246,7 +247,7 @@ index 4f0a913..5d53187 100644
      d->actionManager()->updateGUI();
  
 diff --git a/libs/ui/thememanager.cpp b/libs/ui/thememanager.cpp
-index 81ca21e..e4a1230 100644
+index 81ca21e..109d059 100644
 --- a/libs/ui/thememanager.cpp
 +++ b/libs/ui/thememanager.cpp
 @@ -28,6 +28,7 @@
@@ -266,7 +267,7 @@ index 81ca21e..e4a1230 100644
      }
      //qDebug() << "\tresult" << themeName;
      return themeName;
-@@ -131,9 +132,254 @@ void ThemeManager::setCurrentTheme(const QString& name)
+@@ -131,9 +132,260 @@ void ThemeManager::setCurrentTheme(const QString& name)
      slotChangePalette();
  }
  
@@ -309,13 +310,19 @@ index 81ca21e..e4a1230 100644
 +}
 +QAbstractSpinBox::up-arrow { image: url(:/nova_spin_up.svg); width: 8px; height: 5px; }
 +QAbstractSpinBox::down-arrow { image: url(:/nova_spin_down.svg); width: 8px; height: 5px; }
-+QAbstractSpinBox::up-arrow:disabled, QAbstractSpinBox::up-arrow:off,
-+QAbstractSpinBox::down-arrow:disabled, QAbstractSpinBox::down-arrow:off { image: none; }
++QAbstractSpinBox::up-arrow:disabled, QAbstractSpinBox::down-arrow:disabled { image: none; }
 +QAbstractSpinBox[buttonSymbols="2"] { padding-right: 7px; }
-+KisSliderSpinBox, KisDoubleSliderSpinBox { padding: 0px 4px; }
-+KisSliderSpinBox::up-button, KisSliderSpinBox::down-button,
-+KisDoubleSliderSpinBox::up-button, KisDoubleSliderSpinBox::down-button { width: 0px; }
-+QComboBox::drop-down { border: none; width: 18px; }
++KisSliderSpinBox, KisDoubleSliderSpinBox { padding-left: 4px; }
++/* the combo box arrow: the same chevron as the spin boxes', in the same
++   16 px column 2 px from the right edge, centred */
++QComboBox { padding-right: 20px; }
++QComboBox::drop-down {
++    subcontrol-origin: border; subcontrol-position: center right;
++    width: 16px; margin-right: 2px; border: none; background: transparent;
++}
++QComboBox::down-arrow { image: url(:/nova_spin_down.svg); width: 8px; height: 5px; }
++QComboBox::down-arrow:on { image: url(:/nova_spin_up.svg); }
++QComboBox::down-arrow:disabled { image: none; }
 +QComboBox QAbstractItemView {
 +    background-color: #4a4a4a; border: 1px solid #383838;
 +    selection-background-color: #3476d2; outline: 0;
@@ -521,7 +528,7 @@ index 81ca21e..e4a1230 100644
          qApp->setPalette(QPalette());
          Q_EMIT signalThemeChanged();
          return;
-@@ -190,6 +436,7 @@ void ThemeManager::slotChangePalette()
+@@ -190,6 +442,7 @@ void ThemeManager::slotChangePalette()
      // hint for the style to synchronize the color scheme with the window manager/compositor
      qApp->setProperty("KDE_COLOR_SCHEME_PATH", filename);
      qApp->setPalette(palette);
