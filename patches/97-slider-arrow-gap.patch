@@ -1,25 +1,53 @@
-Krita Nova 97 - slider spin boxes: a gap before the spin arrows
+Krita Nova 97 - slider spin boxes fit inside the theme's rounded fields
 
-With a style sheet (the Krita Nova theme), the slider bar of Krita's
-slider spin boxes (KisSliderSpinBox, KisDoubleSliderSpinBox) ends 3 px
-before the spin arrows' buttons, so a full (100 %) bar no longer touches
-them: 7 px from the bar to the arrows, the same as from the arrows to the
-right edge.
+With a style sheet (the Krita Nova theme), the slider bar of Krita's slider
+spin boxes (KisSliderSpinBox, KisDoubleSliderSpinBox):
+- sits 2 px inside the field's border (it covered the border and the
+  rounded corners) and has rounded corners itself (3 px);
+- ends before the spin arrows' buttons, so a full (100 %) bar no longer
+  touches them: 7 px from the bar to the arrows, the same as from the
+  arrows to the right edge.
 
 diff --git a/libs/widgetutils/kis_slider_spin_box_p.h b/libs/widgetutils/kis_slider_spin_box_p.h
-index 791ce83..cda5846 100644
+index 791ce83..387c212 100644
 --- a/libs/widgetutils/kis_slider_spin_box_p.h
 +++ b/libs/widgetutils/kis_slider_spin_box_p.h
-@@ -424,6 +424,12 @@ public:
+@@ -424,6 +424,25 @@ public:
          } else if (style == "fusion") {
              rect.adjust(-2, -1, 2, 1);
          }
 +        // Krita Nova (patch 97): with a style sheet (the Krita Nova theme)
-+        // keep a gap between the slider bar and the spin arrows, so a full
-+        // (100 %) bar does not touch them
-+        if (!qApp->styleSheet().isEmpty() && m_q->buttonSymbols() != QAbstractSpinBox::NoButtons) {
-+            rect.adjust(0, 0, -3, 0); // 3 + 4 (in the arrow button) = 7 px, as from the arrows to the right edge
++        // the slider bar fits inside the rounded field: 2 px inside its
++        // border, and a gap before the spin arrows, so a full (100 %) bar
++        // does not touch them (3 px + 4 px in the arrow button = 7 px, as
++        // from the arrows to the right edge)
++        if (!qApp->styleSheet().isEmpty()) {
++            const QRect frame = m_q->style()->subControlRect(QStyle::CC_SpinBox, &spinBoxOptions, QStyle::SC_SpinBoxFrame, m_q);
++            if (frame.isValid()) {
++                rect = frame.adjusted(2, 2, -2, -2);
++            }
++            if (m_q->buttonSymbols() != QAbstractSpinBox::NoButtons) {
++                const QRect up = m_q->style()->subControlRect(QStyle::CC_SpinBox, &spinBoxOptions, QStyle::SC_SpinBoxUp, m_q);
++                if (up.isValid() && up.left() > rect.left()) {
++                    rect.setRight(up.left() - 4);
++                } else {
++                    rect.adjust(0, 0, -3, 0);
++                }
++            }
 +        }
          // Set the rect
          if (isSoftRangeValid() && m_softRangeViewMode == SoftRangeViewMode_ShowBothRanges) {
              m_lineEdit->setGeometry(rect.adjusted(0, 0, -widthOfRangeModeToggle, 0));
+@@ -597,7 +616,11 @@ public:
+         painter.save();
+         painter.setBrush(brush);
+         painter.setPen(Qt::NoPen);
+-        if (qApp->property(currentUnderlyingStyleNameProperty).toString().toLower() == "fusion") {
++        if (!qApp->styleSheet().isEmpty()) {
++            // Krita Nova (patch 97): rounded like the theme's fields
++            painter.setRenderHint(QPainter::Antialiasing, true);
++            painter.drawRoundedRect(rect, 3, 3);
++        } else if (qApp->property(currentUnderlyingStyleNameProperty).toString().toLower() == "fusion") {
+             painter.drawRoundedRect(rect, 1, 1);
+         } else {
+             painter.drawRoundedRect(rect, 0, 0);
