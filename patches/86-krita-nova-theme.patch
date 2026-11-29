@@ -21,6 +21,10 @@ theme (any other can still be picked):
   buttons keep a few pixels of room around them and inside. On Android fields and buttons are at least 30 px tall.
 A style sheet given with -stylesheet is left alone.
 
+A push button that a layout squeezes below its label's width (one with an
+expanding or ignored horizontal size policy) shows as much of the label
+as fits, ending with "...", and the whole label as its tooltip.
+
 Buttons with a sub-menu (with the theme): no separate arrow part - a click
 runs the button, a right-click (or a long press) opens the sub-menu - and a
 small triangle in the lower right corner marks them, like Photoshop
@@ -249,18 +253,20 @@ index 4f0a913..5d53187 100644
      d->actionManager()->updateGUI();
  
 diff --git a/libs/ui/thememanager.cpp b/libs/ui/thememanager.cpp
-index 81ca21e..dcafc9d 100644
+index 81ca21e..7a88424 100644
 --- a/libs/ui/thememanager.cpp
 +++ b/libs/ui/thememanager.cpp
-@@ -28,6 +28,7 @@
+@@ -28,6 +28,9 @@
  #include <QDate>
  #include <QScreen>
  #include <QMenu>
 +#include <QToolButton>
++#include <QPushButton>
++#include <QFontMetrics>
  #include <QMenuBar>
  #include <QStatusBar>
  #include <QDebug>
-@@ -109,7 +110,7 @@ QString ThemeManager::currentThemeName() const
+@@ -109,7 +112,7 @@ QString ThemeManager::currentThemeName() const
      }
      if (themeName.isEmpty()) {
          //qDebug() << "\tfallback";
@@ -269,7 +275,7 @@ index 81ca21e..dcafc9d 100644
      }
      //qDebug() << "\tresult" << themeName;
      return themeName;
-@@ -131,9 +132,302 @@ void ThemeManager::setCurrentTheme(const QString& name)
+@@ -131,9 +134,349 @@ void ThemeManager::setCurrentTheme(const QString& name)
      slotChangePalette();
  }
  
@@ -491,6 +497,49 @@ index 81ca21e..dcafc9d 100644
 +{
 +public:
 +    using QObject::QObject;
++
++    /**
++     * A push button too narrow for its label shows as much as fits, ending
++     * with "…", and the whole label as its tooltip (like the tabs of the QML
++     * panels). The whole label is kept in a property; a label set by the
++     * application later replaces it.
++     */
++    static void elideButtonText(QPushButton *button)
++    {
++        // only buttons a layout stretches and squeezes (Import / Export
++        // Brushes ...): one sized by its label would shrink to the shortened
++        // label and never grow back
++        const QSizePolicy::Policy policy = button->sizePolicy().horizontalPolicy();
++        if (!(policy & QSizePolicy::ExpandFlag) && policy != QSizePolicy::Ignored) return;
++
++        const QString shown = button->text();
++        QString full = button->property("_novaFullText").toString();
++        if (full.isEmpty() || shown != button->property("_novaShownText").toString()) {
++            full = shown; // a new label
++        }
++        if (full.isEmpty()) return;
++
++        int available = button->width() - 32; // the style sheet's padding, border and margin
++        if (!button->icon().isNull()) available -= button->iconSize().width() + 4;
++        const QFontMetrics fm(button->font());
++        const QString text = fm.horizontalAdvance(full) <= available
++                ? full : fm.elidedText(full, Qt::ElideRight, qMax(0, available));
++
++        const bool wasElided = button->property("_novaElided").toBool();
++        const bool elided = text != full;
++        button->setProperty("_novaFullText", full);
++        button->setProperty("_novaShownText", text);
++        button->setProperty("_novaElided", elided);
++        if (text != shown) button->setText(text);
++        if (elided && button->toolTip().isEmpty()) {
++            button->setToolTip(full);
++            button->setProperty("_novaElidedTip", true);
++        } else if (!elided && wasElided && button->property("_novaElidedTip").toBool()) {
++            button->setToolTip(QString());
++            button->setProperty("_novaElidedTip", false);
++        }
++    }
++
 +    bool eventFilter(QObject *watched, QEvent *event) override
 +    {
 +        if (event->type() == QEvent::Polish) {
@@ -527,6 +576,10 @@ index 81ca21e..dcafc9d 100644
 +            QToolButton *button = qobject_cast<QToolButton *>(watched);
 +            if (button && button->popupMode() == QToolButton::MenuButtonPopup) {
 +                button->setPopupMode(QToolButton::DelayedPopup);
++            }
++        } else if (event->type() == QEvent::Resize) {
++            if (QPushButton *button = qobject_cast<QPushButton *>(watched)) {
++                elideButtonText(button);
 +            }
 +        } else if (event->type() == QEvent::ContextMenu) {
 +            QToolButton *button = qobject_cast<QToolButton *>(watched);
@@ -572,7 +625,7 @@ index 81ca21e..dcafc9d 100644
          qApp->setPalette(QPalette());
          Q_EMIT signalThemeChanged();
          return;
-@@ -190,6 +484,7 @@ void ThemeManager::slotChangePalette()
+@@ -190,6 +533,7 @@ void ThemeManager::slotChangePalette()
      // hint for the style to synchronize the color scheme with the window manager/compositor
      qApp->setProperty("KDE_COLOR_SCHEME_PATH", filename);
      qApp->setPalette(palette);

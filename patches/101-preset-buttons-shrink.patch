@@ -1,0 +1,27 @@
+Krita Nova 101 - Brush Presets: Import / Export Brushes buttons shrink
+
+In a narrow Brush Presets docker the Import Brushes... and Export
+Brushes... buttons kept their full width and spilled out of the docker.
+They can now shrink (horizontal size policy Ignored, at least 40 px wide);
+with the Krita Nova theme their labels are then shortened with "..."
+(patch 86).
+
+diff --git a/libs/ui/widgets/kis_preset_chooser.cpp b/libs/ui/widgets/kis_preset_chooser.cpp
+index d4a5ccf..8f7e687 100644
+--- a/libs/ui/widgets/kis_preset_chooser.cpp
++++ b/libs/ui/widgets/kis_preset_chooser.cpp
+@@ -264,6 +264,14 @@ KisPresetChooser::KisPresetChooser(QWidget *parent)
+     exportPresets->setToolTip(i18n("Save the brush presets of the shown category as a bundle, with their brush tips"));
+     connect(exportPresets, &QPushButton::clicked, this, [triggerAction]() { triggerAction("export_brush_presets"); });
+ 
++    // Krita Nova (patch 101): in a narrow docker the buttons shrink and the
++    // theme shortens their labels with "..." (they used to keep their full
++    // width and spill out of the docker)
++    importPhotoshop->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Fixed);
++    exportPresets->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Fixed);
++    importPhotoshop->setMinimumWidth(40);
++    exportPresets->setMinimumWidth(40);
++
+     QHBoxLayout *buttonRow = new QHBoxLayout();
+     buttonRow->setContentsMargins(0, 0, 0, 0);
+     buttonRow->addWidget(importPhotoshop, 1);
