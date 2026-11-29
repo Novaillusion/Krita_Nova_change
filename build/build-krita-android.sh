@@ -70,7 +70,7 @@ printf '%s\n' /krita-deps-management/ /venv/ '/*.log' /branch-corrected-deps.yml
 
 # ---------------------------------------------------------------------------
 # Krita Nova patches: packaging/android/local-build/patches/*.patch
-# (+ $KRITA_EXTRA_PATCHES/*.patch), applied in file-name order on top of the
+# (+ $KRITA_EXTRA_PATCHES/*.patch), applied in number order (sort -V) on top of the
 # synced copy. A patch that is already part of the source tree is skipped.
 # Set KRITA_SKIP_PATCHES=1 to build the source exactly as it is.
 PATCH_DIRS=("$KRITA_DIR/packaging/android/local-build/patches")
@@ -80,7 +80,9 @@ if [ "${KRITA_SKIP_PATCHES:-0}" != "1" ]; then
     log "1b/6 Applying Krita Nova patches"
     shopt -s nullglob
     for dir in "${PATCH_DIRS[@]}"; do
-        for patch in "$dir"/*.patch; do
+        # in number order (sort -V): 100- after 99-, not after 10-
+        mapfile -t patch_list < <(ls -1 "$dir"/*.patch 2>/dev/null | sort -V)
+        for patch in "${patch_list[@]}"; do
             name="$(basename "$patch")"
             if git apply --check --whitespace=nowarn "$patch" 2>/dev/null; then
                 # Keep timestamps stable: rsync restores the unpatched file on every

@@ -119,7 +119,8 @@ jobs:
         shell: bash
         run: |
           cd /c/k
-          for p in "$GITHUB_WORKSPACE"/patches/*.patch; do
+          # in number order (sort -V): 100- after 99-, not after 10-
+          for p in $(ls -1 "$GITHUB_WORKSPACE"/patches/*.patch | sort -V); do
             git apply --whitespace=nowarn "$p" && echo "[applied] $(basename "$p")" \
               || { echo "::error::$(basename "$p") does not apply"; exit 1; }
           done

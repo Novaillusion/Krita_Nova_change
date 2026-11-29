@@ -30,7 +30,7 @@ jobs:
           git fetch -q --depth=1 origin "$REF" \
             || { git remote set-url origin https://github.com/KDE/krita.git; git fetch -q --depth=1 origin "$REF"; }
           git checkout -q FETCH_HEAD
-          for p in ../patches/*.patch; do
+          for p in $(ls -1 ../patches/*.patch | sort -V); do  # number order
             echo "applying $(basename "$p")"
             git apply --whitespace=nowarn "$p"
           done
