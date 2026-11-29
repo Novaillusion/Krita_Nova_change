@@ -10,7 +10,8 @@ theme (any other can still be picked):
   outlined push buttons; tool buttons with a blue outline and tint when
   checked; flat tabs; group boxes as a title over a thin line; plain
   menus with rounded blue highlights; thin rounded scrollbars; dark
-  splitters, 8 px between docked panels. On Android fields and buttons are at least 30 px tall.
+  splitters, 8 px between docked panels; fields, buttons and tool
+  buttons keep a few pixels of room around them and inside. On Android fields and buttons are at least 30 px tall.
 A style sheet given with -stylesheet is left alone.
 
 diff --git a/krita/data/themes/CMakeLists.txt b/krita/data/themes/CMakeLists.txt
@@ -199,7 +200,7 @@ index 4f0a913..5d53187 100644
      d->actionManager()->updateGUI();
  
 diff --git a/libs/ui/thememanager.cpp b/libs/ui/thememanager.cpp
-index 81ca21e..c22c683 100644
+index 81ca21e..ef5db9e 100644
 --- a/libs/ui/thememanager.cpp
 +++ b/libs/ui/thememanager.cpp
 @@ -109,7 +109,7 @@ QString ThemeManager::currentThemeName() const
@@ -211,7 +212,7 @@ index 81ca21e..c22c683 100644
      }
      //qDebug() << "\tresult" << themeName;
      return themeName;
-@@ -131,9 +131,150 @@ void ThemeManager::setCurrentTheme(const QString& name)
+@@ -131,9 +131,153 @@ void ThemeManager::setCurrentTheme(const QString& name)
      slotChangePalette();
  }
  
@@ -229,7 +230,8 @@ index 81ca21e..c22c683 100644
 +    background-color: #1f1f1f;
 +    border: 1px solid #4a4a4a;
 +    border-radius: 4px;
-+    padding: 2px 5px;
++    padding: 3px 7px;
++    margin: 1px 3px;
 +    color: #d6d6d6;
 +    selection-background-color: #3476d2;
 +}
@@ -239,7 +241,7 @@ index 81ca21e..c22c683 100644
 +    color: #6e6e6e; border-color: #3c3c3c; background-color: #262626;
 +}
 +QAbstractSpinBox QLineEdit, QComboBox QLineEdit {
-+    background: transparent; border: none; padding: 0px; border-radius: 0px;
++    background: transparent; border: none; padding: 0px; margin: 0px; border-radius: 0px;
 +}
 +QComboBox::drop-down { border: none; width: 18px; }
 +QComboBox QAbstractItemView {
@@ -252,6 +254,7 @@ index 81ca21e..c22c683 100644
 +    border: 1px solid #7a7a7a;
 +    border-radius: 11px;
 +    padding: 3px 12px;
++    margin: 1px 3px;
 +    color: #e0e0e0;
 +}
 +QPushButton:hover { background-color: #3a3a3a; border-color: #8e8e8e; }
@@ -265,7 +268,8 @@ index 81ca21e..c22c683 100644
 +    background-color: transparent;
 +    border: 1px solid transparent;
 +    border-radius: 4px;
-+    padding: 2px;
++    padding: 3px;
++    margin: 1px 2px;
 +}
 +QToolButton:hover { background-color: #3c3c3c; }
 +QToolButton:pressed { background-color: #474747; }
@@ -362,7 +366,7 @@ index 81ca21e..c22c683 100644
          qApp->setPalette(QPalette());
          Q_EMIT signalThemeChanged();
          return;
-@@ -190,6 +331,7 @@ void ThemeManager::slotChangePalette()
+@@ -190,6 +334,7 @@ void ThemeManager::slotChangePalette()
      // hint for the style to synchronize the color scheme with the window manager/compositor
      qApp->setProperty("KDE_COLOR_SCHEME_PATH", filename);
      qApp->setPalette(palette);
