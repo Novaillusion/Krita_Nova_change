@@ -1,0 +1,678 @@
+Krita Nova 93 - QML spin boxes and combo boxes: the theme's chevron arrows
+
+The QML panels (Text Properties, the Text tool options, resource choosers
+...) drew Fusion's arrows, unlike the widgets with the Krita Nova theme
+(patch 86). Now:
+- every QML ComboBox has the down chevron (qrc:/nova_spin_down.svg),
+  centred 10 px from the right edge - like the widget combo boxes;
+- the spin box components (Kis IntParseSpinBox, IntSliderSpinBox and
+  DoubleSpinBox, which DoubleParseSpinBox and DoubleSliderSpinBox build on)
+  have up / down chevrons in a 16 px column 2 px from the right edge - like
+  the widget spin boxes.
+Disabled, the arrows are faded.
+
+diff --git a/plugins/dockers/textproperties/qml/CssStylePresetEdit.qml b/plugins/dockers/textproperties/qml/CssStylePresetEdit.qml
+index bb2b996..cc6d155 100644
+--- a/plugins/dockers/textproperties/qml/CssStylePresetEdit.qml
++++ b/plugins/dockers/textproperties/qml/CssStylePresetEdit.qml
+@@ -116,6 +116,16 @@ Control {
+                 horizontalAlignment: Text.AlignRight;
+             }
+             ComboBox {
++                // Krita Nova (patch 93): the theme's chevron, centred 10 px from the right
++                indicator: Image {
++                    source: "qrc:/nova_spin_down.svg";
++                    sourceSize: Qt.size(8, 5);
++                    width: 8;
++                    height: 5;
++                    x: parent.mirrored ? 6 : parent.width - width - 6;
++                    y: (parent.height - height) / 2;
++                    opacity: parent.enabled ? 1.0 : 0.4;
++                }
+                 id: styleTypeCmb;
+                 Layout.fillWidth: true;
+                 model: [
+diff --git a/plugins/dockers/textproperties/qml/Direction.qml b/plugins/dockers/textproperties/qml/Direction.qml
+index 649a074..e7f9675 100644
+--- a/plugins/dockers/textproperties/qml/Direction.qml
++++ b/plugins/dockers/textproperties/qml/Direction.qml
+@@ -130,6 +130,16 @@ TextPropertyBase {
+         }
+ 
+         ComboBox {
++            // Krita Nova (patch 93): the theme's chevron, centred 10 px from the right
++            indicator: Image {
++                source: "qrc:/nova_spin_down.svg";
++                sourceSize: Qt.size(8, 5);
++                width: 8;
++                height: 5;
++                x: parent.mirrored ? 6 : parent.width - width - 6;
++                y: (parent.height - height) / 2;
++                opacity: parent.enabled ? 1.0 : 0.4;
++            }
+             id: unicodeBidiCmb;
+             Layout.fillWidth: true;
+             model: [
+diff --git a/plugins/dockers/textproperties/qml/FontStyle.qml b/plugins/dockers/textproperties/qml/FontStyle.qml
+index fc0a185..31f3967 100644
+--- a/plugins/dockers/textproperties/qml/FontStyle.qml
++++ b/plugins/dockers/textproperties/qml/FontStyle.qml
+@@ -381,6 +381,16 @@ CollapsibleGroupProperty {
+         }
+ 
+         ComboBox {
++            // Krita Nova (patch 93): the theme's chevron, centred 10 px from the right
++            indicator: Image {
++                source: "qrc:/nova_spin_down.svg";
++                sourceSize: Qt.size(8, 5);
++                width: 8;
++                height: 5;
++                x: parent.mirrored ? 6 : parent.width - width - 6;
++                y: (parent.height - height) / 2;
++                opacity: parent.enabled ? 1.0 : 0.4;
++            }
+             id: fontSlantCmb
+             model: [
+                 {text: i18nc("@label:inlistbox", "Normal"), value: CssFontStyleModel.StyleNormal},
+diff --git a/plugins/dockers/textproperties/qml/HangingPunctuation.qml b/plugins/dockers/textproperties/qml/HangingPunctuation.qml
+index f7c41fb..e04efd5 100644
+--- a/plugins/dockers/textproperties/qml/HangingPunctuation.qml
++++ b/plugins/dockers/textproperties/qml/HangingPunctuation.qml
+@@ -128,6 +128,16 @@ TextPropertyBase {
+             height: 1;
+         }
+         ComboBox {
++            // Krita Nova (patch 93): the theme's chevron, centred 10 px from the right
++            indicator: Image {
++                source: "qrc:/nova_spin_down.svg";
++                sourceSize: Qt.size(8, 5);
++                width: 8;
++                height: 5;
++                x: parent.mirrored ? 6 : parent.width - width - 6;
++                y: (parent.height - height) / 2;
++                opacity: parent.enabled ? 1.0 : 0.4;
++            }
+             model: [
+                 {text: i18nc("@label:inlistbox", "No Hanging"), value: KoSvgTextPropertiesModel.NoHang},
+                 {text: i18nc("@label:inlistbox", "Allow hanging commas"), value: KoSvgTextPropertiesModel.AllowHang},
+diff --git a/plugins/dockers/textproperties/qml/Language.qml b/plugins/dockers/textproperties/qml/Language.qml
+index d8708ba..a8fb756 100644
+--- a/plugins/dockers/textproperties/qml/Language.qml
++++ b/plugins/dockers/textproperties/qml/Language.qml
+@@ -77,6 +77,16 @@ TextPropertyBase {
+         }
+ 
+         ComboBox {
++            // Krita Nova (patch 93): the theme's chevron, centred 10 px from the right
++            indicator: Image {
++                source: "qrc:/nova_spin_down.svg";
++                sourceSize: Qt.size(8, 5);
++                width: 8;
++                height: 5;
++                x: parent.mirrored ? 6 : parent.width - width - 6;
++                y: (parent.height - height) / 2;
++                opacity: parent.enabled ? 1.0 : 0.4;
++            }
+             id: languageCmb;
+             model: localeHandler.favoritesModel;
+             textRole: "display";
+@@ -251,6 +261,16 @@ TextPropertyBase {
+         }
+ 
+         ComboBox {
++            // Krita Nova (patch 93): the theme's chevron, centred 10 px from the right
++            indicator: Image {
++                source: "qrc:/nova_spin_down.svg";
++                sourceSize: Qt.size(8, 5);
++                width: 8;
++                height: 5;
++                x: parent.mirrored ? 6 : parent.width - width - 6;
++                y: (parent.height - height) / 2;
++                opacity: parent.enabled ? 1.0 : 0.4;
++            }
+             id: scriptCmb;
+             model: localeHandler.scriptModel();
+             textRole: "name";
+diff --git a/plugins/dockers/textproperties/qml/NovaCharacterPanel.qml b/plugins/dockers/textproperties/qml/NovaCharacterPanel.qml
+index 0f34401..f352327 100644
+--- a/plugins/dockers/textproperties/qml/NovaCharacterPanel.qml
++++ b/plugins/dockers/textproperties/qml/NovaCharacterPanel.qml
+@@ -189,6 +189,16 @@ Control {
+                         Layout.preferredWidth: 24;
+                     }
+                     ComboBox {
++                        // Krita Nova (patch 93): the theme's chevron, centred 10 px from the right
++                        indicator: Image {
++                            source: "qrc:/nova_spin_down.svg";
++                            sourceSize: Qt.size(8, 5);
++                            width: 8;
++                            height: 5;
++                            x: parent.mirrored ? 6 : parent.width - width - 6;
++                            y: (parent.height - height) / 2;
++                            opacity: parent.enabled ? 1.0 : 0.4;
++                        }
+                         id: kerningCmb;
+                         Layout.fillWidth: true;
+                         model: [i18nc("Kerning: from the font", "Metrics"), i18nc("Kerning: off", "None")];
+diff --git a/plugins/dockers/textproperties/qml/OTCaps.qml b/plugins/dockers/textproperties/qml/OTCaps.qml
+index ea1258c..0a54ff5 100644
+--- a/plugins/dockers/textproperties/qml/OTCaps.qml
++++ b/plugins/dockers/textproperties/qml/OTCaps.qml
+@@ -73,6 +73,16 @@ TextPropertyBase {
+             height: 1;
+         }
+         ComboBox {
++            // Krita Nova (patch 93): the theme's chevron, centred 10 px from the right
++            indicator: Image {
++                source: "qrc:/nova_spin_down.svg";
++                sourceSize: Qt.size(8, 5);
++                width: 8;
++                height: 5;
++                x: parent.mirrored ? 6 : parent.width - width - 6;
++                y: (parent.height - height) / 2;
++                opacity: parent.enabled ? 1.0 : 0.4;
++            }
+             model: [
+                 { text: i18nc("@label:inlistbox", "Normal"), value: KoSvgText.CapsNormal},
+                 { text: i18nc("@label:inlistbox", "Small Caps"), value: KoSvgText.CapsSmall},
+diff --git a/plugins/dockers/textproperties/qml/OTEastAsian.qml b/plugins/dockers/textproperties/qml/OTEastAsian.qml
+index d1b344e..4230fef 100644
+--- a/plugins/dockers/textproperties/qml/OTEastAsian.qml
++++ b/plugins/dockers/textproperties/qml/OTEastAsian.qml
+@@ -96,6 +96,16 @@ TextPropertyBase {
+             text: i18nc("@label:listbox", "Variant:")
+         }
+         ComboBox {
++            // Krita Nova (patch 93): the theme's chevron, centred 10 px from the right
++            indicator: Image {
++                source: "qrc:/nova_spin_down.svg";
++                sourceSize: Qt.size(8, 5);
++                width: 8;
++                height: 5;
++                x: parent.mirrored ? 6 : parent.width - width - 6;
++                y: (parent.height - height) / 2;
++                opacity: parent.enabled ? 1.0 : 0.4;
++            }
+             model: [
+                 { text: i18nc("@label:inlistbox", "Normal"), value: KoSvgText.EastAsianVariantNormal},
+                 { text: i18nc("@label:inlistbox", "JIS78"), value: KoSvgText.EastAsianJis78},
+@@ -120,6 +130,16 @@ TextPropertyBase {
+             text: i18nc("@label:listbox", "Width:")
+         }
+         ComboBox {
++            // Krita Nova (patch 93): the theme's chevron, centred 10 px from the right
++            indicator: Image {
++                source: "qrc:/nova_spin_down.svg";
++                sourceSize: Qt.size(8, 5);
++                width: 8;
++                height: 5;
++                x: parent.mirrored ? 6 : parent.width - width - 6;
++                y: (parent.height - height) / 2;
++                opacity: parent.enabled ? 1.0 : 0.4;
++            }
+             model: [
+                 { text: i18nc("@label:inlistbox", "Normal"), value: KoSvgText.EastAsiantNormalWidth},
+                 { text: i18nc("@label:inlistbox", "Full width"), value: KoSvgText.EastAsianFullWidth},
+diff --git a/plugins/dockers/textproperties/qml/OTNumeric.qml b/plugins/dockers/textproperties/qml/OTNumeric.qml
+index 48676d9..41273d8 100644
+--- a/plugins/dockers/textproperties/qml/OTNumeric.qml
++++ b/plugins/dockers/textproperties/qml/OTNumeric.qml
+@@ -111,6 +111,16 @@ TextPropertyBase {
+             text:  i18nc("@label:listbox", "Style:")
+         }
+         ComboBox {
++            // Krita Nova (patch 93): the theme's chevron, centred 10 px from the right
++            indicator: Image {
++                source: "qrc:/nova_spin_down.svg";
++                sourceSize: Qt.size(8, 5);
++                width: 8;
++                height: 5;
++                x: parent.mirrored ? 6 : parent.width - width - 6;
++                y: (parent.height - height) / 2;
++                opacity: parent.enabled ? 1.0 : 0.4;
++            }
+             model: [
+                 { text: i18nc("@label:inlistbox", "Normal"), value: KoSvgText.NumericFigureStyleNormal},
+                 { text: i18nc("@label:inlistbox", "Lining"), value: KoSvgText.NumericFigureStyleLining},
+@@ -131,6 +141,16 @@ TextPropertyBase {
+             text:  i18nc("@label:listbox", "Spacing:")
+         }
+         ComboBox {
++            // Krita Nova (patch 93): the theme's chevron, centred 10 px from the right
++            indicator: Image {
++                source: "qrc:/nova_spin_down.svg";
++                sourceSize: Qt.size(8, 5);
++                width: 8;
++                height: 5;
++                x: parent.mirrored ? 6 : parent.width - width - 6;
++                y: (parent.height - height) / 2;
++                opacity: parent.enabled ? 1.0 : 0.4;
++            }
+             model: [
+                 { text: i18nc("@label:inlistbox", "Normal"), value: KoSvgText.NumericFigureSpacingNormal},
+                 { text: i18nc("@label:inlistbox, proportional width numbers", "Proportional"), value: KoSvgText.NumericFigureSpacingProportional},
+@@ -151,6 +171,16 @@ TextPropertyBase {
+             text:  i18nc("@label:listbox", "Fractions:")
+         }
+         ComboBox {
++            // Krita Nova (patch 93): the theme's chevron, centred 10 px from the right
++            indicator: Image {
++                source: "qrc:/nova_spin_down.svg";
++                sourceSize: Qt.size(8, 5);
++                width: 8;
++                height: 5;
++                x: parent.mirrored ? 6 : parent.width - width - 6;
++                y: (parent.height - height) / 2;
++                opacity: parent.enabled ? 1.0 : 0.4;
++            }
+             model: [
+                 { text: i18nc("@label:inlistbox", "Normal"), value: KoSvgText.NumericFractionsNormal},
+                 { text: i18nc("@label:inlistbox", "Diagonal"), value: KoSvgText.NumericFractionsDiagonal},
+diff --git a/plugins/dockers/textproperties/qml/OTPosition.qml b/plugins/dockers/textproperties/qml/OTPosition.qml
+index 4152453..c5e3d4e 100644
+--- a/plugins/dockers/textproperties/qml/OTPosition.qml
++++ b/plugins/dockers/textproperties/qml/OTPosition.qml
+@@ -74,6 +74,16 @@ TextPropertyBase {
+             height: 1;
+         }
+         ComboBox {
++            // Krita Nova (patch 93): the theme's chevron, centred 10 px from the right
++            indicator: Image {
++                source: "qrc:/nova_spin_down.svg";
++                sourceSize: Qt.size(8, 5);
++                width: 8;
++                height: 5;
++                x: parent.mirrored ? 6 : parent.width - width - 6;
++                y: (parent.height - height) / 2;
++                opacity: parent.enabled ? 1.0 : 0.4;
++            }
+             model: [
+                 { text: i18nc("@label:inlistbox", "Normal"), value: KoSvgText.PositionNormal},
+                 { text: i18nc("@label:inlistbox", "Super"), value: KoSvgText.PositionSuper},
+diff --git a/plugins/dockers/textproperties/qml/OpenTypeFeatureSettings.qml b/plugins/dockers/textproperties/qml/OpenTypeFeatureSettings.qml
+index e61d58e..2ea4581 100644
+--- a/plugins/dockers/textproperties/qml/OpenTypeFeatureSettings.qml
++++ b/plugins/dockers/textproperties/qml/OpenTypeFeatureSettings.qml
+@@ -117,6 +117,16 @@ TextPropertyBase {
+                 width: featureView.width;
+ 
+                 ComboBox {
++                    // Krita Nova (patch 93): the theme's chevron, centred 10 px from the right
++                    indicator: Image {
++                        source: "qrc:/nova_spin_down.svg";
++                        sourceSize: Qt.size(8, 5);
++                        width: 8;
++                        height: 5;
++                        x: parent.mirrored ? 6 : parent.width - width - 6;
++                        y: (parent.height - height) / 2;
++                        opacity: parent.enabled ? 1.0 : 0.4;
++                    }
+                     id: activeFeatureControl;
+                     Layout.fillWidth: true;
+                     model: activeFeatureDelegate.parameters;
+@@ -192,6 +202,16 @@ TextPropertyBase {
+             height: 1;
+         }
+         ComboBox {
++            // Krita Nova (patch 93): the theme's chevron, centred 10 px from the right
++            indicator: Image {
++                source: "qrc:/nova_spin_down.svg";
++                sourceSize: Qt.size(8, 5);
++                width: 8;
++                height: 5;
++                x: parent.mirrored ? 6 : parent.width - width - 6;
++                y: (parent.height - height) / 2;
++                opacity: parent.enabled ? 1.0 : 0.4;
++            }
+             id: cmbAvailableFeatures;
+ 
+             property OpenTypeFeatureFilterModel availableFilter: OpenTypeFeatureFilterModel {
+diff --git a/plugins/dockers/textproperties/qml/OverflowWrap.qml b/plugins/dockers/textproperties/qml/OverflowWrap.qml
+index 9d63ca1..8bb849d 100644
+--- a/plugins/dockers/textproperties/qml/OverflowWrap.qml
++++ b/plugins/dockers/textproperties/qml/OverflowWrap.qml
+@@ -30,6 +30,16 @@ TextPropertyBase {
+ 
+ 
+         ComboBox {
++            // Krita Nova (patch 93): the theme's chevron, centred 10 px from the right
++            indicator: Image {
++                source: "qrc:/nova_spin_down.svg";
++                sourceSize: Qt.size(8, 5);
++                width: 8;
++                height: 5;
++                x: parent.mirrored ? 6 : parent.width - width - 6;
++                y: (parent.height - height) / 2;
++                opacity: parent.enabled ? 1.0 : 0.4;
++            }
+             id: writingModeCmb
+             model: ["Horizontal", "Vertical, Right to Left", "Vertical, Left To Right"]
+             Layout.fillWidth: true;
+diff --git a/plugins/dockers/textproperties/qml/SqueezedComboBox.qml b/plugins/dockers/textproperties/qml/SqueezedComboBox.qml
+index b6268da..ba6a007 100644
+--- a/plugins/dockers/textproperties/qml/SqueezedComboBox.qml
++++ b/plugins/dockers/textproperties/qml/SqueezedComboBox.qml
+@@ -14,6 +14,16 @@ import org.krita.components 1.0 as Kis
+   It can also handle an icon and tooltip.
+   */
+ ComboBox {
++    // Krita Nova (patch 93): the theme's chevron, centred 10 px from the right
++    indicator: Image {
++        source: "qrc:/nova_spin_down.svg";
++        sourceSize: Qt.size(8, 5);
++        width: 8;
++        height: 5;
++        x: parent.mirrored ? 6 : parent.width - width - 6;
++        y: (parent.height - height) / 2;
++        opacity: parent.enabled ? 1.0 : 0.4;
++    }
+     id: squeezedComboBox;
+     property string iconRole: ""; ///< model roleName string to icon source.
+     property string toolTipRole: ""; ///< model roleName to tooltip.
+diff --git a/plugins/dockers/textproperties/qml/TextAlign.qml b/plugins/dockers/textproperties/qml/TextAlign.qml
+index e77c30c..7573145 100644
+--- a/plugins/dockers/textproperties/qml/TextAlign.qml
++++ b/plugins/dockers/textproperties/qml/TextAlign.qml
+@@ -332,6 +332,16 @@ CollapsibleGroupProperty {
+         }
+ 
+         ComboBox {
++            // Krita Nova (patch 93): the theme's chevron, centred 10 px from the right
++            indicator: Image {
++                source: "qrc:/nova_spin_down.svg";
++                sourceSize: Qt.size(8, 5);
++                width: 8;
++                height: 5;
++                x: parent.mirrored ? 6 : parent.width - width - 6;
++                y: (parent.height - height) / 2;
++                opacity: parent.enabled ? 1.0 : 0.4;
++            }
+             id: textAlignLastCmb;
+             model: [
+                 {text: i18nc("@label:inlistbox", "Auto"), value: KoSvgText.AlignLastAuto},
+diff --git a/plugins/dockers/textproperties/qml/TextDecoration.qml b/plugins/dockers/textproperties/qml/TextDecoration.qml
+index 3743895..ac8b399 100644
+--- a/plugins/dockers/textproperties/qml/TextDecoration.qml
++++ b/plugins/dockers/textproperties/qml/TextDecoration.qml
+@@ -250,6 +250,16 @@ TextPropertyBase {
+         }
+ 
+         ComboBox {
++            // Krita Nova (patch 93): the theme's chevron, centred 10 px from the right
++            indicator: Image {
++                source: "qrc:/nova_spin_down.svg";
++                sourceSize: Qt.size(8, 5);
++                width: 8;
++                height: 5;
++                x: parent.mirrored ? 6 : parent.width - width - 6;
++                y: (parent.height - height) / 2;
++                opacity: parent.enabled ? 1.0 : 0.4;
++            }
+             id: lineStyleCmb;
+             model: [
+                 { text: i18nc("@label:inlistbox", "Solid"), value: KoSvgText.Solid},
+diff --git a/plugins/dockers/textproperties/qml/TextPropertyBaseList.qml b/plugins/dockers/textproperties/qml/TextPropertyBaseList.qml
+index c00a094..a4c70eb 100644
+--- a/plugins/dockers/textproperties/qml/TextPropertyBaseList.qml
++++ b/plugins/dockers/textproperties/qml/TextPropertyBaseList.qml
+@@ -321,6 +321,16 @@ ColumnLayout {
+             }
+ 
+             ComboBox {
++                // Krita Nova (patch 93): the theme's chevron, centred 10 px from the right
++                indicator: Image {
++                    source: "qrc:/nova_spin_down.svg";
++                    sourceSize: Qt.size(8, 5);
++                    width: 8;
++                    height: 5;
++                    x: parent.mirrored ? 6 : parent.width - width - 6;
++                    y: (parent.height - height) / 2;
++                    opacity: parent.enabled ? 1.0 : 0.4;
++                }
+                 id: addPropertyCmb;
+                 Layout.fillWidth: true;
+                 Layout.maximumHeight: implicitHeight;
+diff --git a/plugins/dockers/textproperties/qml/TextPropertyConfigDialog.qml b/plugins/dockers/textproperties/qml/TextPropertyConfigDialog.qml
+index 1e73fac..ddd2a63 100644
+--- a/plugins/dockers/textproperties/qml/TextPropertyConfigDialog.qml
++++ b/plugins/dockers/textproperties/qml/TextPropertyConfigDialog.qml
+@@ -41,6 +41,16 @@ Control {
+             }
+ 
+             ComboBox {
++                // Krita Nova (patch 93): the theme's chevron, centred 10 px from the right
++                indicator: Image {
++                    source: "qrc:/nova_spin_down.svg";
++                    sourceSize: Qt.size(8, 5);
++                    width: 8;
++                    height: 5;
++                    x: parent.mirrored ? 6 : parent.width - width - 6;
++                    y: (parent.height - height) / 2;
++                    opacity: parent.enabled ? 1.0 : 0.4;
++                }
+                 id: defaultVisibilityCmb;
+                 model: [
+                     {text: i18nc("@label:inlistbox", "When Relevant"), value: TextPropertyConfigModel.WhenRelevant},
+@@ -98,6 +108,16 @@ Control {
+                             palette: control.palette;
+                         }
+                         ComboBox {
++                            // Krita Nova (patch 93): the theme's chevron, centred 10 px from the right
++                            indicator: Image {
++                                source: "qrc:/nova_spin_down.svg";
++                                sourceSize: Qt.size(8, 5);
++                                width: 8;
++                                height: 5;
++                                x: parent.mirrored ? 6 : parent.width - width - 6;
++                                y: (parent.height - height) / 2;
++                                opacity: parent.enabled ? 1.0 : 0.4;
++                            }
+                             id: visibilityCmb;
+                             Layout.minimumWidth: implicitWidth;
+                             Layout.preferredWidth: implicitWidth * 1.1;
+diff --git a/plugins/dockers/textproperties/qml/UnderlinePosition.qml b/plugins/dockers/textproperties/qml/UnderlinePosition.qml
+index 16d96c5..fff6bb9 100644
+--- a/plugins/dockers/textproperties/qml/UnderlinePosition.qml
++++ b/plugins/dockers/textproperties/qml/UnderlinePosition.qml
+@@ -88,6 +88,16 @@ TextPropertyBase {
+             height: 1;
+         }
+         ComboBox {
++            // Krita Nova (patch 93): the theme's chevron, centred 10 px from the right
++            indicator: Image {
++                source: "qrc:/nova_spin_down.svg";
++                sourceSize: Qt.size(8, 5);
++                width: 8;
++                height: 5;
++                x: parent.mirrored ? 6 : parent.width - width - 6;
++                y: (parent.height - height) / 2;
++                opacity: parent.enabled ? 1.0 : 0.4;
++            }
+             model: [
+                 {text:i18nc("@label:inlistbox", "Auto"), value: KoSvgText.UnderlineAuto},
+                 {text:i18nc("@label:inlistbox", "Bottom"), value: KoSvgText.UnderlineUnder}
+@@ -105,6 +115,16 @@ TextPropertyBase {
+             height: 1;
+         }
+         ComboBox {
++            // Krita Nova (patch 93): the theme's chevron, centred 10 px from the right
++            indicator: Image {
++                source: "qrc:/nova_spin_down.svg";
++                sourceSize: Qt.size(8, 5);
++                width: 8;
++                height: 5;
++                x: parent.mirrored ? 6 : parent.width - width - 6;
++                y: (parent.height - height) / 2;
++                opacity: parent.enabled ? 1.0 : 0.4;
++            }
+             model: [
+                 {text:i18nc("@label:inlistbox", "Vertical Left"), value: KoSvgText.UnderlineLeft},
+                 {text:i18nc("@label:inlistbox", "Vertical Right"), value: KoSvgText.UnderlineRight}
+diff --git a/plugins/dockers/textproperties/qml/WhiteSpace.qml b/plugins/dockers/textproperties/qml/WhiteSpace.qml
+index 45c01e4..c0ffa1d 100644
+--- a/plugins/dockers/textproperties/qml/WhiteSpace.qml
++++ b/plugins/dockers/textproperties/qml/WhiteSpace.qml
+@@ -117,6 +117,16 @@ TextPropertyBase {
+         }
+ 
+         ComboBox {
++            // Krita Nova (patch 93): the theme's chevron, centred 10 px from the right
++            indicator: Image {
++                source: "qrc:/nova_spin_down.svg";
++                sourceSize: Qt.size(8, 5);
++                width: 8;
++                height: 5;
++                x: parent.mirrored ? 6 : parent.width - width - 6;
++                y: (parent.height - height) / 2;
++                opacity: parent.enabled ? 1.0 : 0.4;
++            }
+             id: whiteSpaceCmb
+             model: [
+                 {text:i18nc("@label:inlistbox", "Normal"), value: wsNormal},
+diff --git a/qmlmodules/components/qml/DoubleSpinBox.qml b/qmlmodules/components/qml/DoubleSpinBox.qml
+index b82baee..b1de2fa 100644
+--- a/qmlmodules/components/qml/DoubleSpinBox.qml
++++ b/qmlmodules/components/qml/DoubleSpinBox.qml
+@@ -30,6 +30,37 @@ import QtQuick.Controls 2.15
+ SpinBox {
+     id: root
+ 
++    // Krita Nova (patch 93): the theme's chevron arrows, in a 16 px column
++    // 2 px from the right edge (like the widget spin boxes and combo boxes)
++    up.indicator: Item {
++        x: parent.mirrored ? 2 : parent.width - width - 2;
++        y: 2;
++        width: 16;
++        height: (parent.height - 4) / 2;
++        Image {
++            anchors.centerIn: parent;
++            source: "qrc:/nova_spin_up.svg";
++            sourceSize: Qt.size(8, 5);
++            width: 8;
++            height: 5;
++            opacity: parent.parent.enabled ? 1.0 : 0.4;
++        }
++    }
++    down.indicator: Item {
++        x: parent.mirrored ? 2 : parent.width - width - 2;
++        y: parent.height / 2;
++        width: 16;
++        height: (parent.height - 4) / 2;
++        Image {
++            anchors.centerIn: parent;
++            source: "qrc:/nova_spin_down.svg";
++            sourceSize: Qt.size(8, 5);
++            width: 8;
++            height: 5;
++            opacity: parent.parent.enabled ? 1.0 : 0.4;
++        }
++    }
++
+     /*
+         \qmlproperty decimals
+         The amount of decimals after the floating point to show. In practice
+diff --git a/qmlmodules/components/qml/IntParseSpinBox.qml b/qmlmodules/components/qml/IntParseSpinBox.qml
+index eaa7d93..a003770 100644
+--- a/qmlmodules/components/qml/IntParseSpinBox.qml
++++ b/qmlmodules/components/qml/IntParseSpinBox.qml
+@@ -26,6 +26,37 @@ import "spinbox"
+ SpinBox {
+     id: root
+ 
++    // Krita Nova (patch 93): the theme's chevron arrows, in a 16 px column
++    // 2 px from the right edge (like the widget spin boxes and combo boxes)
++    up.indicator: Item {
++        x: parent.mirrored ? 2 : parent.width - width - 2;
++        y: 2;
++        width: 16;
++        height: (parent.height - 4) / 2;
++        Image {
++            anchors.centerIn: parent;
++            source: "qrc:/nova_spin_up.svg";
++            sourceSize: Qt.size(8, 5);
++            width: 8;
++            height: 5;
++            opacity: parent.parent.enabled ? 1.0 : 0.4;
++        }
++    }
++    down.indicator: Item {
++        x: parent.mirrored ? 2 : parent.width - width - 2;
++        y: parent.height / 2;
++        width: 16;
++        height: (parent.height - 4) / 2;
++        Image {
++            anchors.centerIn: parent;
++            source: "qrc:/nova_spin_down.svg";
++            sourceSize: Qt.size(8, 5);
++            width: 8;
++            height: 5;
++            opacity: parent.parent.enabled ? 1.0 : 0.4;
++        }
++    }
++
+     /*
+         \qmlproperty prefix
+         A string that will be prefixed to the current value.
+diff --git a/qmlmodules/components/qml/IntSliderSpinBox.qml b/qmlmodules/components/qml/IntSliderSpinBox.qml
+index a9eca30..9bf50ed 100644
+--- a/qmlmodules/components/qml/IntSliderSpinBox.qml
++++ b/qmlmodules/components/qml/IntSliderSpinBox.qml
+@@ -55,6 +55,37 @@ import "sliderspinbox"
+ SpinBox {
+     id: root
+ 
++    // Krita Nova (patch 93): the theme's chevron arrows, in a 16 px column
++    // 2 px from the right edge (like the widget spin boxes and combo boxes)
++    up.indicator: Item {
++        x: parent.mirrored ? 2 : parent.width - width - 2;
++        y: 2;
++        width: 16;
++        height: (parent.height - 4) / 2;
++        Image {
++            anchors.centerIn: parent;
++            source: "qrc:/nova_spin_up.svg";
++            sourceSize: Qt.size(8, 5);
++            width: 8;
++            height: 5;
++            opacity: parent.parent.enabled ? 1.0 : 0.4;
++        }
++    }
++    down.indicator: Item {
++        x: parent.mirrored ? 2 : parent.width - width - 2;
++        y: parent.height / 2;
++        width: 16;
++        height: (parent.height - 4) / 2;
++        Image {
++            anchors.centerIn: parent;
++            source: "qrc:/nova_spin_down.svg";
++            sourceSize: Qt.size(8, 5);
++            width: 8;
++            height: 5;
++            opacity: parent.parent.enabled ? 1.0 : 0.4;
++        }
++    }
++
+     /*
+         \qmlproperty prefix
+         A string that will be prefixed to the current value.
+diff --git a/qmlmodules/components/qml/ResourceView.qml b/qmlmodules/components/qml/ResourceView.qml
+index 0e8b2b1..a4ca3be 100644
+--- a/qmlmodules/components/qml/ResourceView.qml
++++ b/qmlmodules/components/qml/ResourceView.qml
+@@ -134,6 +134,16 @@ Control {
+             height: visible? implicitHeight: 0;
+ 
+             ComboBox {
++                // Krita Nova (patch 93): the theme's chevron, centred 10 px from the right
++                indicator: Image {
++                    source: "qrc:/nova_spin_down.svg";
++                    sourceSize: Qt.size(8, 5);
++                    width: 8;
++                    height: 5;
++                    x: parent.mirrored ? 6 : parent.width - width - 6;
++                    y: (parent.height - height) / 2;
++                    opacity: parent.enabled ? 1.0 : 0.4;
++                }
+                 id: tagFilter;
+                 textRole: "display";
+                 Layout.fillWidth: true;
