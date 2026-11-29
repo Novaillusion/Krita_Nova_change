@@ -8,8 +8,9 @@ With the "Krita Nova" theme KisQQuickWidget now uses a style of its own
 the fallback for every control it has no file for:
 - Button: pill shape, 1 px outline, light tint on hover / press, the
   highlight colour when checked; buttons with an icon or a one- or
-  two-letter label (align, bold, italic ...) are small rounded squares
-  with little padding, so their icons fit;
+  two-letter label (align, bold, italic ...) are small, flat rounded
+  squares with little padding, so their icons fit: no outline until they
+  are checked, only a tint on hover / press (like Photoshop's);
 - ToolButton: flat, tint on hover, blue outline when checked;
 - TextField, SpinBox, ComboBox: rounded dark fields (the palette's base
   colour) with a blue focus outline, the theme's chevron arrows in the
@@ -96,10 +97,10 @@ index 96c82c9..f9c8b43 100644
      engine()->addImportPath(KoResourcePaths::getApplicationRoot() + "/lib/qml/");
 diff --git a/qmlmodules/widgets/KritaNovaStyle/Button.qml b/qmlmodules/widgets/KritaNovaStyle/Button.qml
 new file mode 100644
-index 0000000..21b6a92
+index 0000000..d7b436f
 --- /dev/null
 +++ b/qmlmodules/widgets/KritaNovaStyle/Button.qml
-@@ -0,0 +1,57 @@
+@@ -0,0 +1,60 @@
 +/*
 + *  SPDX-FileCopyrightText: 2026 Krita Nova
 + *
@@ -151,7 +152,10 @@ index 0000000..21b6a92
 +               : control.down ? Qt.rgba(ink.r, ink.g, ink.b, 0.16)
 +               : control.hovered ? Qt.rgba(ink.r, ink.g, ink.b, 0.08)
 +               : "transparent"
-+        border.width: (control.flat && !control.hovered && !control.checked) ? 0 : 1
++        // icon / letter buttons are flat like Photoshop's: no outline until
++        // they are on (checked) - only a tint on hover / press
++        border.width: ((control.flat || control.novaCompact) && !control.checked
++                       && !(control.flat && control.hovered)) ? 0 : 1
 +        border.color: (control.checked || control.highlighted || control.visualFocus)
 +                      ? control.palette.highlight
 +                      : Qt.rgba(ink.r, ink.g, ink.b, control.enabled ? 0.45 : 0.2)
