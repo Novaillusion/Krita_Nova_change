@@ -25,10 +25,20 @@ from the theme saved in kritarc; QT_QUICK_CONTROLS_STYLE still wins. The
 with it.
 
 diff --git a/plugins/dockers/textproperties/qml/TextProperties.qml b/plugins/dockers/textproperties/qml/TextProperties.qml
-index dc49471..53512ae 100644
+index dc49471..47f0f7c 100644
 --- a/plugins/dockers/textproperties/qml/TextProperties.qml
 +++ b/plugins/dockers/textproperties/qml/TextProperties.qml
-@@ -77,6 +77,12 @@ Control {
+@@ -60,6 +60,9 @@ Control {
+         anchors.right: parent.right;
+         anchors.left: parent.left;
+         anchors.top: parent.top;
++        anchors.topMargin: 6; // room under the docker title
++        anchors.leftMargin: 6;
++        anchors.rightMargin: 6;
+         Kis.TabButtonBase {
+             text: i18nc("@title:tab", "Paragraph")
+         }
+@@ -77,6 +80,12 @@ Control {
          anchors.right: parent.right;
          anchors.left: parent.left;
          anchors.top: tabs.bottom;
