@@ -9,7 +9,9 @@
     installed copy. Installs for all users and registers
     "Krita Nova" in Settings > Apps (Add/Remove Programs), with its own
     Start menu and desktop shortcuts. It does not touch a regular Krita.
-  - The UpgradeCode never changes: installing a newer build replaces the old one.
+  - The UpgradeCode never changes and every build gets a new ProductCode and a
+    higher version: running a newer build's MSI updates the installed one
+    (Welcome -> Update, keeping the install folder).
 -->
 <Wix xmlns="http://wixtoolset.org/schemas/v4/wxs"
      xmlns:ui="http://wixtoolset.org/schemas/v4/wxs/ui">
@@ -32,6 +34,18 @@
 
     <!-- setup wizard: welcome, license, install folder, install -->
     <ui:WixUI Id="WixUI_InstallDir" InstallDirectory="INSTALLFOLDER" />
+
+    <!-- A newer build over an installed one is an update: Welcome -> "Ready to
+         update" -> Update, in the same folder (no license or folder page).
+         Running the same build again shows Windows' Repair / Remove page. -->
+    <UI>
+      <Publish Dialog="WelcomeDlg" Control="Next" Property="WixUI_InstallMode" Value="Update"
+               Condition="WIX_UPGRADE_DETECTED" Order="98" />
+      <Publish Dialog="WelcomeDlg" Control="Next" Event="NewDialog" Value="VerifyReadyDlg"
+               Condition="WIX_UPGRADE_DETECTED" Order="99" />
+      <Publish Dialog="VerifyReadyDlg" Control="Back" Event="NewDialog" Value="WelcomeDlg"
+               Condition="WIX_UPGRADE_DETECTED" Order="99" />
+    </UI>
     <WixVariable Id="WixUILicenseRtf" Value="$(sys.SOURCEFILEDIR)license.rtf" />
 
     <!-- an update installs where the current copy is -->
