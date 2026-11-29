@@ -10,11 +10,50 @@ the menus, their contents inset by 4 px to stay inside the corners. Patch
 unchanged. A detached popup (a window with a system frame) is filled
 square.
 
+A menu shown inside such a popup (the brush editor's Display / Icon Size
+menu) gets no rounded panel of its own any more: KisPopupButton marks it
+novaEmbedded, the theme leaves it transparent and frameless, so it does
+not show as a second box inside the popup.
+
+diff --git a/libs/ui/thememanager.cpp b/libs/ui/thememanager.cpp
+index 2170c6e..af3860f 100644
+--- a/libs/ui/thememanager.cpp
++++ b/libs/ui/thememanager.cpp
+@@ -340,6 +340,9 @@ QCheckBox::indicator:indeterminate:disabled, QGroupBox::indicator:checked:disabl
+     background-color: #5d6b7e; border-color: #5d6b7e;
+ }
+ 
++/* a menu inside a popup button's popup: the popup is its panel */
++QMenu[novaEmbedded="true"] { background-color: transparent; border: none; }
++
+ /* separator lines: one dark line, not a sunken dark + light pair */
+ QFrame[frameShape="4"] {
+     border: none; background-color: #404040; min-height: 1px; max-height: 1px;
+@@ -449,7 +452,10 @@ public:
+             // Tag menu of the resource dockers); the menu paints its items on
+             // top, and the style sheet's own background where it applies
+             QMenu *menu = qobject_cast<QMenu *>(watched);
+-            if (menu && menu->property("novaRounded").toBool()) {
++            // not for a menu put inside a popup button's rounded popup
++            // (the brush editor's Display / Icon Size menu): the popup is
++            // the panel, a second one inside it showed as a box in a box
++            if (menu && menu->property("novaRounded").toBool() && menu->isWindow()) {
+                 QPainter p(menu);
+                 p.setRenderHint(QPainter::Antialiasing, true);
+                 p.setPen(QPen(QColor(0x38, 0x38, 0x38), 1.0));
 diff --git a/libs/widgetutils/KisPopupButton.cpp b/libs/widgetutils/KisPopupButton.cpp
-index 10d4d6e..39ad5c3 100644
+index 10d4d6e..cfc0b14 100644
 --- a/libs/widgetutils/KisPopupButton.cpp
 +++ b/libs/widgetutils/KisPopupButton.cpp
-@@ -49,6 +49,12 @@ public:
+@@ -25,6 +25,7 @@
+ #include <QPainterPath>
+ #include <QWindow>
+ #include <QMenu>
++#include <QStyle>
+ 
+ #include "kis_global.h"
+ #include <kis_debug.h>
+@@ -49,6 +50,12 @@ public:
          frameLayout = new QVBoxLayout(this);
          frameLayout->setContentsMargins(0, 0, 0, 0);
          frameLayout->setSpacing(0);
@@ -27,7 +66,7 @@ index 10d4d6e..39ad5c3 100644
  
          setDetached(detach, popupIsMenu);
      }
-@@ -64,14 +70,11 @@ public:
+@@ -64,14 +71,11 @@ public:
              if (!titleBar) {
                  titleBar = new QWidget(this);
                  titleBar->setObjectName("KisPopupButtonTitleBar");
@@ -43,7 +82,7 @@ index 10d4d6e..39ad5c3 100644
                  titleBar->setBackgroundRole(QPalette::Window);
  
                  QHBoxLayout *barLayout = new QHBoxLayout(titleBar);
-@@ -153,6 +156,10 @@ public:
+@@ -153,6 +157,10 @@ public:
          // Menus already have a frame, don't need another; a popup with a
          // title bar has no box frame either (it was drawn in the light text
          // color, i.e. a white border on dark themes).
@@ -54,7 +93,7 @@ index 10d4d6e..39ad5c3 100644
          if (detached || isMenu || titleBar) {
              setFrameStyle(QFrame::NoFrame);
          } else {
-@@ -161,20 +168,27 @@ public:
+@@ -161,20 +169,27 @@ public:
      }
  
  protected:
@@ -84,7 +123,7 @@ index 10d4d6e..39ad5c3 100644
          QColor outline = palette().color(QPalette::WindowText);
          outline.setAlpha(110);
          const qreal pen = 1.5;
-@@ -182,7 +196,6 @@ protected:
+@@ -182,7 +197,6 @@ protected:
          p.setBrush(palette().color(QPalette::Window));
          p.drawRoundedRect(QRectF(rect()).adjusted(pen / 2, pen / 2, -pen / 2, -pen / 2), 8.0, 8.0);
      }
@@ -92,3 +131,16 @@ index 10d4d6e..39ad5c3 100644
  
      bool eventFilter(QObject *watched, QEvent *event) override
      {
+@@ -300,6 +314,12 @@ void KisPopupButton::setPopupWidget(QWidget* widget)
+         }
+ 
+         if (menu) {
++            // Krita Nova (patch 95): the rounded popup is the menu's panel;
++            // the theme draws no second panel or frame inside it
++            menu->setProperty("novaEmbedded", true);
++            menu->style()->unpolish(menu);
++            menu->style()->polish(menu);
++            menu->update();
+             // The menu may decide to hide itself in response to user input.
+             // Compensate for that by catching the situation where we'd hide
+             // the menu while the frame is still up and show it again.
