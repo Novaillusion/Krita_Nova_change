@@ -8,8 +8,9 @@ theme (any other can still be picked):
   for any other theme: rounded dark fields (line edits, spin boxes and
   slider spin boxes, combo boxes) with a blue focus outline; pill-shaped
   outlined push buttons; tool buttons with a blue outline and tint when
-  checked; flat tabs; group boxes as a title over a thin line; plain
-  menus with rounded blue highlights; thin rounded scrollbars; dark
+  checked; flat tabs; group boxes as a title over a thin line; menus
+  with rounded corners (8 px; their windows are made transparent, not on
+  Android) and rounded blue highlights; thin rounded scrollbars; dark
   splitters, 8 px between docked panels; fields, buttons and tool
   buttons keep a few pixels of room around them and inside. On Android fields and buttons are at least 30 px tall.
 A style sheet given with -stylesheet is left alone.
@@ -200,7 +201,7 @@ index 4f0a913..5d53187 100644
      d->actionManager()->updateGUI();
  
 diff --git a/libs/ui/thememanager.cpp b/libs/ui/thememanager.cpp
-index 81ca21e..ef5db9e 100644
+index 81ca21e..1188107 100644
 --- a/libs/ui/thememanager.cpp
 +++ b/libs/ui/thememanager.cpp
 @@ -109,7 +109,7 @@ QString ThemeManager::currentThemeName() const
@@ -212,7 +213,7 @@ index 81ca21e..ef5db9e 100644
      }
      //qDebug() << "\tresult" << themeName;
      return themeName;
-@@ -131,9 +131,153 @@ void ThemeManager::setCurrentTheme(const QString& name)
+@@ -131,9 +131,193 @@ void ThemeManager::setCurrentTheme(const QString& name)
      slotChangePalette();
  }
  
@@ -331,6 +332,10 @@ index 81ca21e..ef5db9e 100644
 +QMainWindow::separator:hover { background-color: #3a3a3a; }
 +QSplitter::handle { background-color: #1e1e1e; }
 +)QSS")
++#ifndef Q_OS_ANDROID
++        // rounded menus (their windows are made transparent: NovaRoundedMenus)
++        + QStringLiteral("QMenu { border-radius: 8px; }\n")
++#endif
 +#ifdef Q_OS_ANDROID
 +        // finger-sized fields and buttons
 +        + QStringLiteral(R"QSS(
@@ -343,10 +348,46 @@ index 81ca21e..ef5db9e 100644
 +        ;
 +}
 +
++/**
++ * Rounded menus: a menu's window gets a transparent background (outside the
++ * rounded corners) and no square system drop shadow. Done when the menu is
++ * polished, which is before its window is created. Not on Android, where
++ * popup windows cannot be transparent.
++ */
++class NovaRoundedMenus : public QObject
++{
++public:
++    using QObject::QObject;
++    bool eventFilter(QObject *watched, QEvent *event) override
++    {
++        if (event->type() == QEvent::Polish) {
++            QMenu *menu = qobject_cast<QMenu *>(watched);
++            if (menu && !menu->testAttribute(Qt::WA_WState_Created)
++                    && !menu->property("novaRounded").toBool()) {
++                menu->setAttribute(Qt::WA_TranslucentBackground, true);
++                menu->overrideWindowFlags(menu->windowFlags() | Qt::FramelessWindowHint | Qt::NoDropShadowWindowHint);
++                menu->setProperty("novaRounded", true);
++            }
++        }
++        return QObject::eventFilter(watched, event);
++    }
++};
++NovaRoundedMenus *s_roundedMenus = nullptr;
++
 +/// sets or clears the Krita Nova style sheet; another style sheet (one
 +/// given with -stylesheet) is left alone
 +void applyNovaStyleSheet(bool on)
 +{
++#ifndef Q_OS_ANDROID
++    if (on && !s_roundedMenus) {
++        s_roundedMenus = new NovaRoundedMenus(qApp);
++        qApp->installEventFilter(s_roundedMenus);
++    } else if (!on && s_roundedMenus) {
++        qApp->removeEventFilter(s_roundedMenus);
++        delete s_roundedMenus;
++        s_roundedMenus = nullptr;
++    }
++#endif
 +    if (on) {
 +        if (qApp->styleSheet().isEmpty() || s_novaStyleSheetSet) {
 +            qApp->setStyleSheet(novaStyleSheet());
@@ -366,7 +407,7 @@ index 81ca21e..ef5db9e 100644
          qApp->setPalette(QPalette());
          Q_EMIT signalThemeChanged();
          return;
-@@ -190,6 +334,7 @@ void ThemeManager::slotChangePalette()
+@@ -190,6 +374,7 @@ void ThemeManager::slotChangePalette()
      // hint for the style to synchronize the color scheme with the window manager/compositor
      qApp->setProperty("KDE_COLOR_SCHEME_PATH", filename);
      qApp->setPalette(palette);
