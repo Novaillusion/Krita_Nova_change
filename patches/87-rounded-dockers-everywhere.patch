@@ -5,7 +5,7 @@ Android only. RoundedPanelPainter is now installed on every docker on every
 platform (it moves out of KisMainWindow.cpp's Android-only part).
 
 Every docker's contents get room from its edges, docked or not (6 px at
-the sides and bottom, 2 px under the title bar), so nothing touches the
+the sides and bottom, 5 px under the title bar), so nothing touches the
 edges. While undocked, contents that paint their own square background to
 the edge (Tool Options' scroll area) are also clipped to rounded bottom
 corners (NovaRoundClipFilter).
@@ -16,7 +16,7 @@ are at least the title's font height + 10 px tall, so the whole title
 (descenders too) shows.
 
 diff --git a/libs/ui/KisMainWindow.cpp b/libs/ui/KisMainWindow.cpp
-index 5d53187..2ad09fe 100644
+index 5d53187..332922c 100644
 --- a/libs/ui/KisMainWindow.cpp
 +++ b/libs/ui/KisMainWindow.cpp
 @@ -396,6 +396,100 @@ public:
@@ -188,10 +188,10 @@ index 5d53187..2ad09fe 100644
          RoundedPanelPainter::install(dockWidget);
 +#ifndef Q_OS_ANDROID
 +        // Krita Nova (patch 87): room between a docker's edges and its
-+        // contents (docked or not) - 6 px at the sides and bottom, 2 px under
-+        // the title bar - so nothing touches the edges
++        // contents (docked or not) - 6 px at the sides and bottom, 5 px under
++        // the title bar - so nothing touches the edges or the title
 +        if (QWidget *contents = dockWidget->widget()) {
-+            contents->setContentsMargins(contents->contentsMargins() + QMargins(6, 2, 6, 6));
++            contents->setContentsMargins(contents->contentsMargins() + QMargins(6, 5, 6, 6));
 +        }
 +        // while undocked, contents that paint their own square background
 +        // to the edge (Tool Options' scroll area) are also clipped to the
