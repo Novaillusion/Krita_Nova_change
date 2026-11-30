@@ -1,0 +1,74 @@
+Krita Nova 105 - the Text Properties docker can change the font family again
+
+Picking a font in the Text Properties docker's Font Family field (from the
+list or by typing) did not change the text; the field went back to the old
+font. Upstream works around Qt 6.11 not reporting a changed array element by
+assigning `fontFamilies = [fontFamilies]`, which wraps the list in a second
+list: with the Qt 5 this build uses that does not convert to a list of font
+names, so the change was lost.
+
+FontFamily.qml now assigns a changed copy of the list (slice, change, assign)
+when the main font is picked, when a fallback font is changed, and when a
+fallback font is added or removed (those changed the list in place and were
+not applied until something else changed).
+
+diff --git a/plugins/dockers/textproperties/qml/FontFamily.qml b/plugins/dockers/textproperties/qml/FontFamily.qml
+index 729ae04..8cc3f54 100644
+--- a/plugins/dockers/textproperties/qml/FontFamily.qml
++++ b/plugins/dockers/textproperties/qml/FontFamily.qml
+@@ -81,15 +81,18 @@ CollapsibleGroupProperty {
+             Layout.fillWidth: true;
+             locales: root.locales;
+             onActivated: {
+-                if (fontFamilies.length > 0) {
+-                    fontFamilies[0] = resourceName;
+-
+-                    //Force update font families, as changing an element in an array no longer calls onChanged
+-                    fontFamilies = [fontFamilies];
+-
++                // Krita Nova: assign a changed copy, so onFontFamiliesChanged
++                // runs (changing an element in place does not call it). The
++                // upstream workaround, fontFamilies = [fontFamilies], wraps the
++                // list in another list: with Qt 5 that does not convert to a
++                // list of names, and the font never changed
++                let families = fontFamilies.slice();
++                if (families.length > 0) {
++                    families[0] = resourceName;
+                 } else {
+-                    fontFamilies = [resourceName];
++                    families = [resourceName];
+                 }
++                fontFamilies = families;
+             }
+             function updateCurrentIndex() {
+                 var name = fontFunctions.wwsFontFamilyName(fontFamilies[0]);
+@@ -134,7 +137,10 @@ CollapsibleGroupProperty {
+                         Layout.fillWidth: true;
+                         locales: root.locales;
+                         onActivated: {
+-                            fontFamilies[fontListDelegate.dIndex] = resourceName;
++                            // Krita Nova: a changed copy, so the change is applied
++                            let families = fontFamilies.slice();
++                            families[fontListDelegate.dIndex] = resourceName;
++                            fontFamilies = families;
+                         }
+                         Component.onCompleted: {
+                             if (fontListDelegate.dIndex === 0) {
+@@ -149,7 +155,7 @@ CollapsibleGroupProperty {
+                         icon.width: 22;
+                         icon.height: 22;
+                         icon.source: "qrc:///22_light_list-remove.svg"
+-                        onClicked: fontFamilies.splice(fontListDelegate.dIndex, 1);
++                        onClicked: { let families = fontFamilies.slice(); families.splice(fontListDelegate.dIndex, 1); fontFamilies = families; }
+                         ToolTip.text: i18n("Remove family");
+                         ToolTip.delay: Qt.styleHints.mousePressAndHoldInterval;
+                         ToolTip.visible: hovered;
+@@ -173,7 +179,7 @@ CollapsibleGroupProperty {
+             id: addFamilyButtons;
+             Layout.fillWidth: true;
+             text: i18n("Add Fallback Family");
+-            onClicked: fontFamilies.push("sans-serif");
++            onClicked: { let families = fontFamilies.slice(); families.push("sans-serif"); fontFamilies = families; }
+         }
+ 
+ 
