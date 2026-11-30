@@ -19,11 +19,11 @@ its size and its icon size slider), so it does
 not show as a second box inside the popup.
 
 diff --git a/libs/ui/thememanager.cpp b/libs/ui/thememanager.cpp
-index 2170c6e..a9e0b18 100644
+index f483784..61677da 100644
 --- a/libs/ui/thememanager.cpp
 +++ b/libs/ui/thememanager.cpp
 @@ -340,6 +340,11 @@ QCheckBox::indicator:indeterminate:disabled, QGroupBox::indicator:checked:disabl
-     background-color: #5d6b7e; border-color: #5d6b7e;
+     background-color: #5a6283; border-color: #5a6283;
  }
  
 +/* a menu inside a popup button's popup: the popup is its panel */

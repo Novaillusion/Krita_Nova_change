@@ -52,7 +52,7 @@ index b0c8184..3e5066c 100644
  
 diff --git a/krita/data/themes/KritaNova.colors b/krita/data/themes/KritaNova.colors
 new file mode 100644
-index 0000000..9062461
+index 0000000..1fae7b4
 --- /dev/null
 +++ b/krita/data/themes/KritaNova.colors
 @@ -0,0 +1,120 @@
@@ -79,8 +79,8 @@ index 0000000..9062461
 +[Colors:Button]
 +BackgroundAlternate=100,100,100
 +BackgroundNormal=92,92,92
-+DecorationFocus=61,142,232
-+DecorationHover=90,160,240
++DecorationFocus=95,120,212
++DecorationHover=116,137,220
 +ForegroundActive=240,240,240
 +ForegroundInactive=160,160,160
 +ForegroundLink=216,216,216
@@ -93,8 +93,8 @@ index 0000000..9062461
 +[Colors:Complementary]
 +BackgroundAlternate=76,76,76
 +BackgroundNormal=83,83,83
-+DecorationFocus=61,142,232
-+DecorationHover=90,160,240
++DecorationFocus=95,120,212
++DecorationHover=116,137,220
 +ForegroundActive=240,240,240
 +ForegroundInactive=128,128,128
 +ForegroundLink=216,216,216
@@ -105,10 +105,10 @@ index 0000000..9062461
 +ForegroundVisited=142,121,165
 +
 +[Colors:Selection]
-+BackgroundAlternate=40,92,165
-+BackgroundNormal=52,118,210
-+DecorationFocus=61,142,232
-+DecorationHover=90,160,240
++BackgroundAlternate=56,76,150
++BackgroundNormal=72,97,190
++DecorationFocus=95,120,212
++DecorationHover=116,137,220
 +ForegroundActive=255,255,255
 +ForegroundInactive=128,128,128
 +ForegroundLink=216,216,216
@@ -121,8 +121,8 @@ index 0000000..9062461
 +[Colors:Tooltip]
 +BackgroundAlternate=58,58,58
 +BackgroundNormal=58,58,58
-+DecorationFocus=61,142,232
-+DecorationHover=90,160,240
++DecorationFocus=95,120,212
++DecorationHover=116,137,220
 +ForegroundActive=255,255,255
 +ForegroundInactive=128,128,128
 +ForegroundLink=216,216,216
@@ -135,8 +135,8 @@ index 0000000..9062461
 +[Colors:View]
 +BackgroundAlternate=72,72,72
 +BackgroundNormal=67,67,67
-+DecorationFocus=61,142,232
-+DecorationHover=90,160,240
++DecorationFocus=95,120,212
++DecorationHover=116,137,220
 +ForegroundActive=255,255,255
 +ForegroundInactive=160,160,160
 +ForegroundLink=216,216,216
@@ -149,8 +149,8 @@ index 0000000..9062461
 +[Colors:Window]
 +BackgroundAlternate=76,76,76
 +BackgroundNormal=83,83,83
-+DecorationFocus=61,142,232
-+DecorationHover=90,160,240
++DecorationFocus=95,120,212
++DecorationHover=116,137,220
 +ForegroundActive=240,240,240
 +ForegroundInactive=160,160,160
 +ForegroundLink=216,216,216
@@ -283,7 +283,7 @@ index 4f0a913..5d53187 100644
      d->actionManager()->updateGUI();
  
 diff --git a/libs/ui/thememanager.cpp b/libs/ui/thememanager.cpp
-index 81ca21e..2170c6e 100644
+index 81ca21e..f483784 100644
 --- a/libs/ui/thememanager.cpp
 +++ b/libs/ui/thememanager.cpp
 @@ -28,6 +28,9 @@
@@ -327,10 +327,10 @@ index 81ca21e..2170c6e 100644
 +    min-height: 22px;
 +    margin: 2px 3px;
 +    color: #e8e8e8;
-+    selection-background-color: #3476d2;
++    selection-background-color: #4861be;
 +}
 +QLineEdit:hover, QAbstractSpinBox:hover, QComboBox:hover { border-color: #2c2c2c; }
-+QLineEdit:focus, QAbstractSpinBox:focus, QComboBox:focus { border-color: #4a9cf5; }
++QLineEdit:focus, QAbstractSpinBox:focus, QComboBox:focus { border-color: #5f78d4; }
 +QLineEdit:disabled, QAbstractSpinBox:disabled, QComboBox:disabled {
 +    color: #8c8c8c; border-color: #484848; background-color: #4b4b4b;
 +}
@@ -365,7 +365,7 @@ index 81ca21e..2170c6e 100644
 +QComboBox::down-arrow:disabled { image: none; }
 +QComboBox QAbstractItemView {
 +    background-color: #4a4a4a; border: 1px solid #383838;
-+    selection-background-color: #3476d2; outline: 0;
++    selection-background-color: #4861be; outline: 0;
 +}
 +
 +QPushButton {
@@ -378,8 +378,8 @@ index 81ca21e..2170c6e 100644
 +}
 +QPushButton:hover { background-color: #5f5f5f; border-color: #b4b4b4; }
 +QPushButton:pressed { background-color: #6a6a6a; }
-+QPushButton:checked { background-color: #46607f; border-color: #4a9cf5; }
-+QPushButton:default { border-color: #4a9cf5; }
++QPushButton:checked { background-color: #46607f; border-color: #5f78d4; }
++QPushButton:default { border-color: #5f78d4; }
 +QPushButton:disabled { color: #8c8c8c; border-color: #6a6a6a; }
 +QPushButton:flat { border: none; }
 +
@@ -441,7 +441,7 @@ index 81ca21e..2170c6e 100644
 +   that small so the text is not far from the edge */
 +QMenu::item { padding: 4px 24px 4px 6px; border-radius: 4px; }
 +QMenu::indicator { width: 14px; height: 14px; left: 4px; }
-+QMenu::item:selected { background-color: #3476d2; color: #ffffff; }
++QMenu::item:selected { background-color: #4861be; color: #ffffff; }
 +QMenu::item:disabled { color: #8c8c8c; }
 +/* no QMenu::separator rule: with one, Qt draws a menu's section headers
 +   ("Display", "Icon Size" ...) as bare lines without their text */
@@ -466,14 +466,14 @@ index 81ca21e..2170c6e 100644
 +/* sliders (the icon size slider in the resource menus ...) */
 +QSlider:horizontal { min-height: 20px; }
 +QSlider::groove:horizontal { height: 4px; border-radius: 2px; background: #3a3a3a; }
-+QSlider::sub-page:horizontal { height: 4px; border-radius: 2px; background: #3476d2; }
++QSlider::sub-page:horizontal { height: 4px; border-radius: 2px; background: #4861be; }
 +QSlider::handle:horizontal {
 +    width: 14px; height: 14px; margin: -5px 0px; border-radius: 7px; background: #e8e8e8;
 +}
 +QSlider::handle:horizontal:hover { background: #ffffff; }
 +QSlider:vertical { min-width: 20px; }
 +QSlider::groove:vertical { width: 4px; border-radius: 2px; background: #3a3a3a; }
-+QSlider::add-page:vertical { width: 4px; border-radius: 2px; background: #3476d2; }
++QSlider::add-page:vertical { width: 4px; border-radius: 2px; background: #4861be; }
 +QSlider::handle:vertical {
 +    width: 14px; height: 14px; margin: 0px -5px; border-radius: 7px; background: #e8e8e8;
 +}
@@ -499,20 +499,20 @@ index 81ca21e..2170c6e 100644
 +    border-color: #2a2a2a; background-color: #4a4a4a;
 +}
 +QCheckBox::indicator:checked, QGroupBox::indicator:checked {
-+    background-color: #3476d2; border-color: #3476d2; image: url(:/nova_check.svg);
++    background-color: #4861be; border-color: #4861be; image: url(:/nova_check.svg);
 +}
 +QCheckBox::indicator:indeterminate {
-+    background-color: #3476d2; border-color: #3476d2; image: url(:/nova_check_partial.svg);
++    background-color: #4861be; border-color: #4861be; image: url(:/nova_check_partial.svg);
 +}
 +QRadioButton::indicator:checked {
-+    background-color: #3476d2; border-color: #3476d2; image: url(:/nova_radio_dot.svg);
++    background-color: #4861be; border-color: #4861be; image: url(:/nova_radio_dot.svg);
 +}
 +QCheckBox::indicator:disabled, QRadioButton::indicator:disabled, QGroupBox::indicator:disabled {
 +    background-color: #4b4b4b; border-color: #484848;
 +}
 +QCheckBox::indicator:checked:disabled, QRadioButton::indicator:checked:disabled,
 +QCheckBox::indicator:indeterminate:disabled, QGroupBox::indicator:checked:disabled {
-+    background-color: #5d6b7e; border-color: #5d6b7e;
++    background-color: #5a6283; border-color: #5a6283;
 +}
 +
 +/* separator lines: one dark line, not a sunken dark + light pair */

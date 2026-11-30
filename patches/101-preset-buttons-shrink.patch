@@ -7,7 +7,7 @@ with the Krita Nova theme their labels are then shortened with "..."
 (patch 86).
 
 diff --git a/libs/ui/thememanager.cpp b/libs/ui/thememanager.cpp
-index a9e0b18..8e851f4 100644
+index 61677da..ad4821e 100644
 --- a/libs/ui/thememanager.cpp
 +++ b/libs/ui/thememanager.cpp
 @@ -403,9 +403,18 @@ public:
