@@ -1,0 +1,23 @@
+Krita Nova 109 - no crash when closing Krita
+
+Closing Krita could crash (twice in the crash log): while the main window
+deletes its dockers, a docker's title bar gets a hide event after the dock
+widget part of its parent is already destroyed, so qobject_cast<QDockWidget*>
+returns null in KoDockWidgetTitleBar::Private::updateButtonSizes, which then
+read through it. It now returns early when there is no dock widget.
+
+diff --git a/libs/widgets/KoDockWidgetTitleBar.cpp b/libs/widgets/KoDockWidgetTitleBar.cpp
+index d4ccb77..ad9e042 100644
+--- a/libs/widgets/KoDockWidgetTitleBar.cpp
++++ b/libs/widgets/KoDockWidgetTitleBar.cpp
+@@ -218,6 +218,10 @@ void KoDockWidgetTitleBar::Private::updateIcons()
+ void KoDockWidgetTitleBar::Private::updateButtonSizes()
+ {
+     const QDockWidget *q = qobject_cast<QDockWidget*>(thePublic->parentWidget());
++    // Krita Nova (patch 109): while a docker is being destroyed (closing
++    // Krita) its title bar is hidden after the docker part is already gone,
++    // so there is no dock widget here - nothing to size then (it crashed)
++    if (!q) return;
+ 
+     const int fw = q->isFloating() ? q->style()->pixelMetric(QStyle::PM_DockWidgetFrameWidth, 0, q) : 0;
+ 
