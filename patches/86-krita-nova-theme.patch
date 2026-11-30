@@ -34,6 +34,10 @@ small triangle in the lower right corner marks them, like Photoshop
 KisPopupButton (the brush preset and other popup buttons) draws the same
 corner triangle instead of its black down arrow, with any theme.
 
+KisIntParseSpinBox / KisDoubleParseSpinBox no longer grow their text field
+past the field's edges while the theme's style sheet is on, which put the
+text against the left border.
+
 diff --git a/krita/data/themes/CMakeLists.txt b/krita/data/themes/CMakeLists.txt
 index b0c8184..3e5066c 100644
 --- a/krita/data/themes/CMakeLists.txt
@@ -731,3 +735,21 @@ index 04cc28b..10d4d6e 100644
  }
  
  void KisPopupButton::adjustPosition()
+diff --git a/libs/widgetutils/kis_parse_spin_box_p.h b/libs/widgetutils/kis_parse_spin_box_p.h
+index 4fa657f..6a0b6f5 100644
+--- a/libs/widgetutils/kis_parse_spin_box_p.h
++++ b/libs/widgetutils/kis_parse_spin_box_p.h
+@@ -286,7 +286,12 @@ public:
+         // Offset the rect to make it take all the available space inside the
+         // spinbox, without overlapping the buttons
+         QString style = qApp->property(currentUnderlyingStyleNameProperty).toString().toLower();
+-        if (style == "breeze") {
++        if (!qApp->styleSheet().isEmpty()) {
++            // Krita Nova (patch 86): the theme's style sheet draws the field
++            // and insets its text; growing the edit past the field's edges
++            // put the text against the left border (x / y in the Transform
++            // tool's options)
++        } else if (style == "breeze") {
+             rect.adjust(-4, -4, 0, 4);
+         } else if (style == "fusion") {
+             rect.adjust(-2, -1, 2, 1);
