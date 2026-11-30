@@ -4,7 +4,7 @@ A new theme, Settings > Themes > Krita Nova, set once as the current
 theme (any other can still be picked):
 - krita/data/themes/KritaNova.colors: Photoshop's medium gray (panels
   #535353, fields #434343, buttons #5c5c5c), near-white text, blue
-  selection (52,118,210);
+  selection (72,97,190 = #4861be);
 - a style sheet set with it (ThemeManager::slotChangePalette) and removed
   for any other theme: rounded dark fields (line edits, spin boxes and
   slider spin boxes, combo boxes) with a blue focus outline, the text
