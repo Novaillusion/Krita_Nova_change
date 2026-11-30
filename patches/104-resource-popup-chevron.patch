@@ -13,6 +13,9 @@ The collapse buttons of the Text Properties rows (CollapsibleGroupProperty)
 show a chevron (down when open, right when closed;
 nova_chevron_down_12.svg / nova_chevron_right_12.svg) instead of a folder.
 
+While not being typed in, the resource name in the box shows from its
+start ("Lucida Sans Typewri..."), not scrolled to its end.
+
 diff --git a/krita/pics/svg/nova_chevron_down_12.svg b/krita/pics/svg/nova_chevron_down_12.svg
 new file mode 100644
 index 0000000..50dbf55
@@ -92,7 +95,7 @@ index 6487b07..93cce4f 100644
          }
      }
 diff --git a/qmlmodules/components/qml/ResourcePopup.qml b/qmlmodules/components/qml/ResourcePopup.qml
-index ac8986c..9cceb1c 100644
+index ac8986c..c8892af 100644
 --- a/qmlmodules/components/qml/ResourcePopup.qml
 +++ b/qmlmodules/components/qml/ResourcePopup.qml
 @@ -77,8 +77,8 @@ Button {
@@ -115,7 +118,26 @@ index ac8986c..9cceb1c 100644
  
          warnColor: palControl.theme.window.neutralBackgroundColor;
          warnColorBorder: palControl.theme.window.neutralTextColor;
-@@ -160,18 +162,31 @@ Button {
+@@ -107,6 +109,9 @@ Button {
+         }
+         onTextChanged: {
+             testInput(false);
++            // Krita Nova: show a long name from its start ("Lucida Sans
++            // Typewri..."), not scrolled to its end, while not typing in it
++            if (!activeFocus) cursorPosition = 0;
+         }
+ 
+         onTextEdited: {
+@@ -119,6 +124,8 @@ Button {
+         onActiveFocusChanged: {
+             if (activeFocus) {
+                 selectAll();
++            } else {
++                cursorPosition = 0; // Krita Nova: back to the name's start
+             }
+         }
+ 
+@@ -160,18 +167,31 @@ Button {
          }
      }
  

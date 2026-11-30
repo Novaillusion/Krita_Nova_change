@@ -8,9 +8,12 @@ toggles (now 26 px squares), and the text colour swatch (20 px, centred
 in its row). Items and rows are 8 px apart (the toggles in a group 2 px), and
 the bar keeps 6 px from the docker's sides, top and bottom; the font family and size fields are a little wider (190 / 180 px) so
 their text is not cut.
+Each item sits in a row-tall box and is centred in it, so the font boxes,
+the size field, the toggles and the colour swatch share one centre line
+(the font boxes were drawn higher than the rest).
 
 diff --git a/plugins/dockers/textproperties/qml/NovaTextOptionsBar.qml b/plugins/dockers/textproperties/qml/NovaTextOptionsBar.qml
-index 155cb86..dacc8e1 100644
+index 155cb86..096c303 100644
 --- a/plugins/dockers/textproperties/qml/NovaTextOptionsBar.qml
 +++ b/plugins/dockers/textproperties/qml/NovaTextOptionsBar.qml
 @@ -19,7 +19,16 @@ import org.krita.components 1.0 as Kis
@@ -31,66 +34,186 @@ index 155cb86..dacc8e1 100644
  
      property TextPropertiesCanvasObserver canvasObserver: null;
      /// NovaTextPanelDock of the Character panel: text color, panels
-@@ -87,7 +96,8 @@ Flow {
+@@ -85,91 +94,125 @@ Flow {
+         }
+     }
  
-     FontResourceDropdown {
-         id: familyCmb;
+-    FontResourceDropdown {
+-        id: familyCmb;
 -        width: 170;
-+        width: 190;
+-        locales: canvasObserver ? canvasObserver.locales : [];
+-        enabled: root.props !== null;
+-        onActivated: {
+-            if (root.blockSignals || !root.props) return;
+-            let families = root.props.fontFamilies.slice();
+-            if (families.length > 0) {
+-                families[0] = resourceName;
+-            } else {
+-                families = [resourceName];
++    Item { // Krita Nova: centred on the row, whatever the control does
++        width: familyCmb.width;
 +        height: root.rowHeight;
-         locales: canvasObserver ? canvasObserver.locales : [];
-         enabled: root.props !== null;
-         onActivated: {
-@@ -109,7 +119,7 @@ Flow {
-         // takes its height from its content item, which the combo box sizes
-         // from its height - outside a layout it collapsed and was drawn over
-         // the family box
++        FontResourceDropdown {
++            id: familyCmb;
++            anchors.verticalCenter: parent.verticalCenter;
++            width: 190;
++            height: root.rowHeight;
++            locales: canvasObserver ? canvasObserver.locales : [];
++            enabled: root.props !== null;
++            onActivated: {
++                if (root.blockSignals || !root.props) return;
++                let families = root.props.fontFamilies.slice();
++                if (families.length > 0) {
++                    families[0] = resourceName;
++                } else {
++                    families = [resourceName];
++                }
++                root.props.fontFamilies = families;
+             }
+-            root.props.fontFamilies = families;
+         }
+     }
+ 
+-    SqueezedComboBox {
+-        id: styleCmb;
+-        width: 130;
+-        // its own box, as tall as the font family box: SqueezedComboBox
+-        // takes its height from its content item, which the combo box sizes
+-        // from its height - outside a layout it collapsed and was drawn over
+-        // the family box
 -        height: Math.max(implicitHeight, familyCmb.height);
+-        model: stylesModel;
+-        textRole: "display";
+-        enabled: root.props !== null;
+-        onActivated: {
+-            if (root.blockSignals || !root.props) return;
+-            var weight = stylesModel.weightValue(currentIndex);
+-            var width = stylesModel.widthValue(currentIndex);
+-            var styleMode = stylesModel.styleModeValue(currentIndex);
+-            var styleVal = stylesModel.slantValue(currentIndex);
+-            var axesValues = stylesModel.axesValues(currentIndex);
+-            root.props.fontWeight = weight;
+-            root.props.fontWidth = width;
+-            root.props.fontStyle.style = styleMode;
+-            if (styleMode === CssFontStyleModel.StyleOblique) {
+-                root.props.fontStyle.value = styleVal;
++    Item { // Krita Nova: centred on the row, whatever the control does
++        width: styleCmb.width;
 +        height: root.rowHeight;
-         model: stylesModel;
-         textRole: "display";
-         enabled: root.props !== null;
-@@ -131,7 +141,8 @@ Flow {
++        SqueezedComboBox {
++            id: styleCmb;
++            anchors.verticalCenter: parent.verticalCenter;
++            width: 130;
++            // its own box, as tall as the font family box: SqueezedComboBox
++            // takes its height from its content item, which the combo box sizes
++            // from its height - outside a layout it collapsed and was drawn over
++            // the family box
++            height: root.rowHeight;
++            model: stylesModel;
++            textRole: "display";
++            enabled: root.props !== null;
++            onActivated: {
++                if (root.blockSignals || !root.props) return;
++                var weight = stylesModel.weightValue(currentIndex);
++                var width = stylesModel.widthValue(currentIndex);
++                var styleMode = stylesModel.styleModeValue(currentIndex);
++                var styleVal = stylesModel.slantValue(currentIndex);
++                var axesValues = stylesModel.axesValues(currentIndex);
++                root.props.fontWeight = weight;
++                root.props.fontWidth = width;
++                root.props.fontStyle.style = styleMode;
++                if (styleMode === CssFontStyleModel.StyleOblique) {
++                    root.props.fontStyle.value = styleVal;
++                }
++                root.props.axisValues = axesValues;
+             }
+-            root.props.axisValues = axesValues;
+         }
      }
  
-     NovaLengthField {
+-    NovaLengthField {
 -        width: 150;
-+        width: 180; // the field's parts are 6 px apart
+-        symbol: "tT";
+-        toolTipText: i18nc("@info:tooltip", "Font size");
+-        textProperties: root.props;
+-        lengthModel: root.props ? root.props.fontSize : null;
+-        dpi: root.dpi;
+-        isFontSize: true;
+-        allowPercentage: true;
++    Item { // Krita Nova: centred on the row, whatever the control does
++        width: novaBarItem1.width;
 +        height: root.rowHeight;
-         symbol: "tT";
-         toolTipText: i18nc("@info:tooltip", "Font size");
-         textProperties: root.props;
-@@ -142,8 +153,10 @@ Flow {
++        NovaLengthField {
++            id: novaBarItem1;
++            anchors.verticalCenter: parent.verticalCenter;
++            width: 180; // the field's parts are 6 px apart
++            height: root.rowHeight;
++            symbol: "tT";
++            toolTipText: i18nc("@info:tooltip", "Font size");
++            textProperties: root.props;
++            lengthModel: root.props ? root.props.fontSize : null;
++            dpi: root.dpi;
++            isFontSize: true;
++            allowPercentage: true;
++        }
      }
  
-     Row {
+-    Row {
 -        spacing: 1;
-+        spacing: 2;
-         NovaToggle {
-+            width: root.rowHeight;
-+            height: root.rowHeight;
-             icon.source: "qrc:///16_light_format-justify-left.svg";
-             icon.color: palette.text;
-             tip: i18nc("@info:tooltip", "Align left");
-@@ -151,6 +164,8 @@ Flow {
-             onActivated: root.setAnchor(KoSvgText.AnchorStart, KoSvgText.AlignStart);
-         }
-         NovaToggle {
-+            width: root.rowHeight;
-+            height: root.rowHeight;
-             icon.source: "qrc:///16_light_format-justify-center.svg";
-             icon.color: palette.text;
-             tip: i18nc("@info:tooltip", "Center");
-@@ -158,6 +173,8 @@ Flow {
-             onActivated: root.setAnchor(KoSvgText.AnchorMiddle, KoSvgText.AlignCenter);
-         }
-         NovaToggle {
-+            width: root.rowHeight;
-+            height: root.rowHeight;
-             icon.source: "qrc:///16_light_format-justify-right.svg";
-             icon.color: palette.text;
-             tip: i18nc("@info:tooltip", "Align right");
-@@ -166,10 +183,14 @@ Flow {
+-        NovaToggle {
+-            icon.source: "qrc:///16_light_format-justify-left.svg";
+-            icon.color: palette.text;
+-            tip: i18nc("@info:tooltip", "Align left");
+-            active: root.anchorIs(KoSvgText.AnchorStart);
+-            onActivated: root.setAnchor(KoSvgText.AnchorStart, KoSvgText.AlignStart);
+-        }
+-        NovaToggle {
+-            icon.source: "qrc:///16_light_format-justify-center.svg";
+-            icon.color: palette.text;
+-            tip: i18nc("@info:tooltip", "Center");
+-            active: root.anchorIs(KoSvgText.AnchorMiddle);
+-            onActivated: root.setAnchor(KoSvgText.AnchorMiddle, KoSvgText.AlignCenter);
+-        }
+-        NovaToggle {
+-            icon.source: "qrc:///16_light_format-justify-right.svg";
+-            icon.color: palette.text;
+-            tip: i18nc("@info:tooltip", "Align right");
+-            active: root.anchorIs(KoSvgText.AnchorEnd);
+-            onActivated: root.setAnchor(KoSvgText.AnchorEnd, KoSvgText.AlignEnd);
++    Item { // Krita Nova: centred on the row, whatever the control does
++        width: novaBarItem2.width;
++        height: root.rowHeight;
++        Row {
++            id: novaBarItem2;
++            anchors.verticalCenter: parent.verticalCenter;
++            spacing: 2;
++            NovaToggle {
++                width: root.rowHeight;
++                height: root.rowHeight;
++                icon.source: "qrc:///16_light_format-justify-left.svg";
++                icon.color: palette.text;
++                tip: i18nc("@info:tooltip", "Align left");
++                active: root.anchorIs(KoSvgText.AnchorStart);
++                onActivated: root.setAnchor(KoSvgText.AnchorStart, KoSvgText.AlignStart);
++            }
++            NovaToggle {
++                width: root.rowHeight;
++                height: root.rowHeight;
++                icon.source: "qrc:///16_light_format-justify-center.svg";
++                icon.color: palette.text;
++                tip: i18nc("@info:tooltip", "Center");
++                active: root.anchorIs(KoSvgText.AnchorMiddle);
++                onActivated: root.setAnchor(KoSvgText.AnchorMiddle, KoSvgText.AlignCenter);
++            }
++            NovaToggle {
++                width: root.rowHeight;
++                height: root.rowHeight;
++                icon.source: "qrc:///16_light_format-justify-right.svg";
++                icon.color: palette.text;
++                tip: i18nc("@info:tooltip", "Align right");
++                active: root.anchorIs(KoSvgText.AnchorEnd);
++                onActivated: root.setAnchor(KoSvgText.AnchorEnd, KoSvgText.AlignEnd);
++            }
          }
      }
  
@@ -107,25 +230,44 @@ index 155cb86..dacc8e1 100644
          color: root.panel ? root.panel.textColor : "black";
          border.color: palette.mid;
          border.width: 1;
-@@ -184,15 +205,20 @@ Flow {
+@@ -184,18 +227,29 @@ Flow {
              id: colorHover;
          }
      }
 +    }
  
-     Row {
+-    Row {
 -        spacing: 1;
-+        spacing: 2;
-         NovaToggle {
-+            width: root.rowHeight;
-+            height: root.rowHeight;
-             text: "A";
-             tip: i18nc("@info:tooltip", "Show the Character panel");
-             onActivated: if (root.panel) root.panel.showPanel("NovaTextCharacter");
+-        NovaToggle {
+-            text: "A";
+-            tip: i18nc("@info:tooltip", "Show the Character panel");
+-            onActivated: if (root.panel) root.panel.showPanel("NovaTextCharacter");
+-        }
+-        NovaToggle {
+-            text: "¶";
+-            tip: i18nc("@info:tooltip", "Show the Paragraph panel");
+-            onActivated: if (root.panel) root.panel.showPanel("NovaTextParagraph");
++    Item { // Krita Nova: centred on the row, whatever the control does
++        width: novaBarItem3.width;
++        height: root.rowHeight;
++        Row {
++            id: novaBarItem3;
++            anchors.verticalCenter: parent.verticalCenter;
++            spacing: 2;
++            NovaToggle {
++                width: root.rowHeight;
++                height: root.rowHeight;
++                text: "A";
++                tip: i18nc("@info:tooltip", "Show the Character panel");
++                onActivated: if (root.panel) root.panel.showPanel("NovaTextCharacter");
++            }
++            NovaToggle {
++                width: root.rowHeight;
++                height: root.rowHeight;
++                text: "¶";
++                tip: i18nc("@info:tooltip", "Show the Paragraph panel");
++                onActivated: if (root.panel) root.panel.showPanel("NovaTextParagraph");
++            }
          }
-         NovaToggle {
-+            width: root.rowHeight;
-+            height: root.rowHeight;
-             text: "¶";
-             tip: i18nc("@info:tooltip", "Show the Paragraph panel");
-             onActivated: if (root.panel) root.panel.showPanel("NovaTextParagraph");
+     }
+ }
