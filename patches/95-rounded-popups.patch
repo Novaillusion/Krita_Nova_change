@@ -8,7 +8,9 @@ panels (8 px corners) with a grey outline, like the undocked dockers and
 the menus, their contents inset by 4 px to stay inside the corners. Patch
 23 did this on Android for popups with a title bar only; Android is
 unchanged. A detached popup (a window with a system frame) is filled
-square.
+square. The popups have no system drop shadow (NoDropShadowWindowHint):
+Windows drew it around the square window, as black corners outside the
+rounded panel.
 
 A menu shown inside such a popup (the brush editor's Display / Icon Size
 menu) gets no rounded panel of its own any more: KisPopupButton marks it
@@ -42,7 +44,7 @@ index 2170c6e..af3860f 100644
                  p.setRenderHint(QPainter::Antialiasing, true);
                  p.setPen(QPen(QColor(0x38, 0x38, 0x38), 1.0));
 diff --git a/libs/widgetutils/KisPopupButton.cpp b/libs/widgetutils/KisPopupButton.cpp
-index 10d4d6e..cfc0b14 100644
+index 10d4d6e..4a239c1 100644
 --- a/libs/widgetutils/KisPopupButton.cpp
 +++ b/libs/widgetutils/KisPopupButton.cpp
 @@ -25,6 +25,7 @@
@@ -82,7 +84,19 @@ index 10d4d6e..cfc0b14 100644
                  titleBar->setBackgroundRole(QPalette::Window);
  
                  QHBoxLayout *barLayout = new QHBoxLayout(titleBar);
-@@ -153,6 +157,10 @@ public:
+@@ -135,6 +139,11 @@ public:
+         // top edge to drag by) around decorated windows. A popup with our own
+         // title bar doesn't need it: the title bar moves the window instead.
+         if (titleBar) flags |= Qt::FramelessWindowHint;
++#else
++        // Krita Nova (patch 95): no system drop shadow under a rounded
++        // popup - Windows draws it around the square window, which showed
++        // as black corners outside the rounded panel (the menus do the same)
++        if (!detach) flags |= Qt::FramelessWindowHint | Qt::NoDropShadowWindowHint;
+ #endif
+         setWindowFlags(flags);
+         detached = detach;
+@@ -153,6 +162,10 @@ public:
          // Menus already have a frame, don't need another; a popup with a
          // title bar has no box frame either (it was drawn in the light text
          // color, i.e. a white border on dark themes).
@@ -93,7 +107,7 @@ index 10d4d6e..cfc0b14 100644
          if (detached || isMenu || titleBar) {
              setFrameStyle(QFrame::NoFrame);
          } else {
-@@ -161,20 +169,27 @@ public:
+@@ -161,20 +174,27 @@ public:
      }
  
  protected:
@@ -123,7 +137,7 @@ index 10d4d6e..cfc0b14 100644
          QColor outline = palette().color(QPalette::WindowText);
          outline.setAlpha(110);
          const qreal pen = 1.5;
-@@ -182,7 +197,6 @@ protected:
+@@ -182,7 +202,6 @@ protected:
          p.setBrush(palette().color(QPalette::Window));
          p.drawRoundedRect(QRectF(rect()).adjusted(pen / 2, pen / 2, -pen / 2, -pen / 2), 8.0, 8.0);
      }
@@ -131,7 +145,7 @@ index 10d4d6e..cfc0b14 100644
  
      bool eventFilter(QObject *watched, QEvent *event) override
      {
-@@ -300,6 +314,12 @@ void KisPopupButton::setPopupWidget(QWidget* widget)
+@@ -300,6 +319,12 @@ void KisPopupButton::setPopupWidget(QWidget* widget)
          }
  
          if (menu) {
