@@ -1,0 +1,39 @@
+Krita Nova 108 - no crash when autosaving documents with vector or text layers
+
+Krita could crash while autosaving (or saving in the background): the crash
+report shows an access violation in KisImage's destructor, reached from
+KisShapeLayerCanvas::setImage while the copy of the image for saving was
+still being built.
+
+A vector layer's canvas that got an update before it had an image remembers
+it and repaints when setImage() is called. During the copy, setImage() runs
+inside the new image's constructor; the repaint started at once (its signal
+compressor fires on the first start), took a strong reference to the
+half-built image and, releasing it, deleted it. The repaint is now queued, so
+it runs after the image is complete - or not at all if the copied layer is
+gone by then. Text layers (patch 39) are vector layers, which made this
+happen more often.
+
+diff --git a/libs/ui/flake/kis_shape_layer_canvas.cpp b/libs/ui/flake/kis_shape_layer_canvas.cpp
+index e7b9187..9e6b930 100644
+--- a/libs/ui/flake/kis_shape_layer_canvas.cpp
++++ b/libs/ui/flake/kis_shape_layer_canvas.cpp
+@@ -199,7 +199,17 @@ void KisShapeLayerCanvas::setImage(KisImageWSP image)
+     if (image && m_hasUpdateOnSetImage) {
+         m_hasUpdateOnSetImage = false;
+         const QRectF documentRect = viewConverter()->viewToDocument(m_cachedImageRect);
+-        updateCanvas(documentRect);
++        // Krita Nova (patch 108): not right now. setImage() also runs while
++        // an image is being built - a copy of the document for autosave or
++        // saving in the background - and the update starts the repaint at
++        // once (the compressor fires on its first start), which takes a
++        // strong reference to that half-built image and, dropping it, deletes
++        // it: Krita crashed in ~KisImage while autosaving a document with
++        // vector/text layers. Queued, it runs once the image is complete (or
++        // not at all, if this layer's copy is gone by then).
++        QMetaObject::invokeMethod(this, [this, documentRect]() {
++            updateCanvas(documentRect);
++        }, Qt::QueuedConnection);
+     }
+ }
+ 
