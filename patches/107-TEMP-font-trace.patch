@@ -23,10 +23,20 @@ files Krita's font index suggested and fontconfig's best matches
 To be removed once the cause is fixed.
 
 diff --git a/libs/flake/text/KoFontRegistry.cpp b/libs/flake/text/KoFontRegistry.cpp
-index a528a49..5e58da4 100644
+index a528a49..014318a 100644
 --- a/libs/flake/text/KoFontRegistry.cpp
 +++ b/libs/flake/text/KoFontRegistry.cpp
-@@ -134,13 +134,43 @@ public:
+@@ -73,6 +73,9 @@ class Q_DECL_HIDDEN KoFontRegistry::Private
+ {
+ private:
+     FcConfigSP m_config;
++public:
++    QStringList novaSetupInfo; // Krita Nova (patch 107, temporary)
++private:
+     QSharedPointer<KoFFWWSConverter> fontFamilyConverter;
+     QSharedPointer<KoFontChangeTracker> changeTracker;
+ 
+@@ -134,13 +137,44 @@ public:
                  }
              }
          }
@@ -41,18 +51,18 @@ index a528a49..5e58da4 100644
          m_config.reset(config);
 +        // Krita Nova (patch 107, temporary): how fontconfig was set up
 +        {
-+            qWarning().noquote() << "[NovaFont] fontconfig: FONTCONFIG_PATH =" << qgetenv("FONTCONFIG_PATH")
-+                                 << "FONTCONFIG_FILE =" << qgetenv("FONTCONFIG_FILE")
-+                                 << "config loaded =" << novaLoaded;
++            novaSetupInfo << QString("[NovaFont] fontconfig: FONTCONFIG_PATH = %1, FONTCONFIG_FILE = %2, config loaded = %3")
++                             .arg(QString::fromLocal8Bit(qgetenv("FONTCONFIG_PATH")), QString::fromLocal8Bit(qgetenv("FONTCONFIG_FILE")))
++                             .arg(novaLoaded);
 +            FcStrList *dirs = FcConfigGetFontDirs(config);
 +            QStringList dirNames;
 +            while (FcChar8 *d = FcStrListNext(dirs)) dirNames << QString::fromUtf8(reinterpret_cast<char *>(d));
 +            FcStrListDone(dirs);
-+            qWarning().noquote() << "[NovaFont] fontconfig: font dirs =" << dirNames.join(" | ");
++            novaSetupInfo << "[NovaFont] fontconfig: font dirs = " + dirNames.join(" | ");
 +            FcPatternSP all(FcPatternCreate());
 +            FcObjectSet *os = FcObjectSetBuild(FC_FAMILY, FC_FILE, nullptr);
 +            FcFontSet *set = FcFontList(config, all.data(), os);
-+            qWarning().noquote() << "[NovaFont] fontconfig: fonts found =" << (set ? set->nfont : -1);
++            novaSetupInfo << QString("[NovaFont] fontconfig: fonts found = %1").arg(set ? set->nfont : -1);
 +            int shown = 0;
 +            for (int i = 0; set && i < set->nfont && shown < 3; i++) {
 +                FcChar8 *fam = nullptr;
@@ -60,8 +70,9 @@ index a528a49..5e58da4 100644
 +                        && QString::fromUtf8(reinterpret_cast<char *>(fam)).startsWith("Arial")) {
 +                    FcChar8 *file = nullptr;
 +                    FcPatternGetString(set->fonts[i], FC_FILE, 0, &file);
-+                    qWarning().noquote() << "[NovaFont] fontconfig: has" << reinterpret_cast<char *>(fam)
-+                                         << "at" << (file ? reinterpret_cast<char *>(file) : "?");
++                    novaSetupInfo << QString("[NovaFont] fontconfig: has %1 at %2")
++                                     .arg(QString::fromUtf8(reinterpret_cast<char *>(fam)),
++                                          file ? QString::fromUtf8(reinterpret_cast<char *>(file)) : QString("?"));
 +                    shown++;
 +                }
 +            }
@@ -71,11 +82,16 @@ index a528a49..5e58da4 100644
  
          // Add fonts folder from resource folder.
          const QString fontsFolder = KoResourcePaths::saveLocation("data", "/fonts/", true);
-@@ -352,6 +382,11 @@ std::vector<FT_FaceSP> KoFontRegistry::facesForCSSValues(QVector<int> &lengths,
+@@ -352,6 +386,16 @@ std::vector<FT_FaceSP> KoFontRegistry::facesForCSSValues(QVector<int> &lengths,
                                                              xRes,
                                                              yRes);
          d->suggestedFileNames().insert(suggestedHash, candidates);
 +        // Krita Nova (patch 107, temporary)
++        static bool novaSetupShown = false;
++        if (!novaSetupShown) {
++            novaSetupShown = true;
++            Q_FOREACH (const QString &line, d->novaSetupInfo) qWarning().noquote() << line;
++        }
 +        QStringList novaFiles;
 +        Q_FOREACH (const KoFFWWSConverter::FontFileEntry &e, candidates) novaFiles << e.fileName;
 +        qWarning().noquote() << "[NovaFont] font lookup: families" << info.families.join(", ")
@@ -83,7 +99,7 @@ index a528a49..5e58da4 100644
      }
  
      QVector<KoFFWWSConverter::FontFileEntry> fonts;
-@@ -429,6 +464,15 @@ std::vector<FT_FaceSP> KoFontRegistry::facesForCSSValues(QVector<int> &lengths,
+@@ -429,6 +473,15 @@ std::vector<FT_FaceSP> KoFontRegistry::facesForCSSValues(QVector<int> &lengths,
                  FcCharSet *cs = nullptr;
                  FcFontSetSP avalue(FcFontSort(FcConfigGetCurrent(), p.data(), FcFalse, &cs, &result));
                  charSet.reset(cs);
