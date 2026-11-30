@@ -19,10 +19,10 @@ with a few dots instead of a raised box: its square frame drew a dark line
 along the edges of the rounded floating panel.
 
 diff --git a/libs/ui/toolbox/KoToolBoxDocker.cpp b/libs/ui/toolbox/KoToolBoxDocker.cpp
-index 0e1e9f5..4d2a1af 100644
+index 0e1e9f5..057d2e8 100644
 --- a/libs/ui/toolbox/KoToolBoxDocker.cpp
 +++ b/libs/ui/toolbox/KoToolBoxDocker.cpp
-@@ -17,11 +17,44 @@
+@@ -17,11 +17,50 @@
  #include <QAction>
  #include <QMenu>
  #include <QActionGroup>
@@ -41,6 +41,12 @@ index 0e1e9f5..4d2a1af 100644
 +{
 +public:
 +    explicit NovaToolBoxGrip(QWidget *parent) : QWidget(parent) {}
++
++    // the dock widget lays its title bar out by the size hint: a plain
++    // QWidget has none, which gave the grip no room at all (the tools
++    // covered it and the docker could not be dragged any more)
++    QSize sizeHint() const override { return minimumSize(); }
++    QSize minimumSizeHint() const override { return minimumSize(); }
 +
 +protected:
 +    void paintEvent(QPaintEvent *) override
@@ -67,7 +73,7 @@ index 0e1e9f5..4d2a1af 100644
  KoToolBoxDocker::KoToolBoxDocker(KoToolBox *toolBox)
      : QDockWidget(i18n("Toolbox"))
      , m_toolBox(toolBox)
-@@ -29,10 +62,10 @@ KoToolBoxDocker::KoToolBoxDocker(KoToolBox *toolBox)
+@@ -29,10 +68,10 @@ KoToolBoxDocker::KoToolBoxDocker(KoToolBox *toolBox)
  {
      setWidget(m_scrollArea);
  
@@ -82,7 +88,7 @@ index 0e1e9f5..4d2a1af 100644
      QFont font = qApp->font();
      // Font size may be in pixels (on Android) or points (everywhere else.)
      qreal ratio = 0.9;
-@@ -100,6 +133,8 @@ void KoToolBoxDocker::resizeEvent(QResizeEvent *event)
+@@ -100,6 +139,8 @@ void KoToolBoxDocker::resizeEvent(QResizeEvent *event)
      if (m_orientation == Auto) {
          setToolBoxOrientation(width() > height() ? Qt::Horizontal : Qt::Vertical);
      }
@@ -91,7 +97,7 @@ index 0e1e9f5..4d2a1af 100644
  }
  
  void KoToolBoxDocker::updateToolBoxOrientation(Qt::DockWidgetArea area)
-@@ -173,6 +208,41 @@ void KoToolBoxDocker::setToolBoxOrientation(Qt::Orientation orientation)
+@@ -173,6 +214,41 @@ void KoToolBoxDocker::setToolBoxOrientation(Qt::Orientation orientation)
  void KoToolBoxDocker::updateFloating(bool v)
  {
      m_toolBox->setFloating(v);
