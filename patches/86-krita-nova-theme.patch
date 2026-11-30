@@ -38,6 +38,10 @@ KisIntParseSpinBox / KisDoubleParseSpinBox no longer grow their text field
 past the field's edges while the theme's style sheet is on, which put the
 text against the left border.
 
+Selected items in the brush preset, resource and brush tip lists get a
+light 30 % tint of the highlight colour (was the full colour, hard-light
+blended over the brush and its stroke), with the selection border kept.
+
 diff --git a/krita/data/themes/CMakeLists.txt b/krita/data/themes/CMakeLists.txt
 index b0c8184..3e5066c 100644
 --- a/krita/data/themes/CMakeLists.txt
@@ -235,6 +239,26 @@ index 40e26a7..3a9dcc6 100644
          <file>dark_reselect.svg</file>
          <file>light_reselect.svg</file>
          <file>dark_layers-select-all.svg</file>
+diff --git a/libs/resourcewidgets/KisResourceItemDelegate.cpp b/libs/resourcewidgets/KisResourceItemDelegate.cpp
+index 6645405..909c2c2 100644
+--- a/libs/resourcewidgets/KisResourceItemDelegate.cpp
++++ b/libs/resourcewidgets/KisResourceItemDelegate.cpp
+@@ -59,9 +59,13 @@ void KisResourceItemDelegate::paint(QPainter *painter, const QStyleOptionViewIte
+         m_thumbnailPainter.paint(painter, globalIndex, paintRect, option.palette, false, true);
+ 
+         if (option.state & QStyle::State_Selected) {
+-            painter->setCompositionMode(QPainter::CompositionMode_HardLight);
+-            painter->setOpacity(1.0);
++            // Krita Nova (patch 86): a light 30 % tint of the highlight colour over
++            // the item (was the full colour, hard-light blended), so the brush and
++            // its stroke stay readable; the border below marks the selection
++            painter->setCompositionMode(QPainter::CompositionMode_SourceOver);
++            painter->setOpacity(0.3);
+             painter->fillRect(option.rect, option.palette.highlight());
++            painter->setOpacity(1.0);
+ 
+             // highlight is not strong enough to pick out preset. draw border around it.
+             painter->setCompositionMode(QPainter::CompositionMode_SourceOver);
 diff --git a/libs/ui/KisApplication.cpp b/libs/ui/KisApplication.cpp
 index cfb2869..1d229c7 100644
 --- a/libs/ui/KisApplication.cpp
@@ -694,6 +718,26 @@ index 81ca21e..f483784 100644
      KisConfigNotifier::instance()->notifyColorThemeChanged(filename);
  
      Q_EMIT signalThemeChanged();
+diff --git a/libs/ui/widgets/kis_preset_chooser.cpp b/libs/ui/widgets/kis_preset_chooser.cpp
+index d4a5ccf..d9947c2 100644
+--- a/libs/ui/widgets/kis_preset_chooser.cpp
++++ b/libs/ui/widgets/kis_preset_chooser.cpp
+@@ -205,9 +205,13 @@ void KisPresetDelegate::paint(QPainter * painter, const QStyleOptionViewItem & o
+     }
+ 
+     if (option.state & QStyle::State_Selected) {
+-        painter->setCompositionMode(QPainter::CompositionMode_HardLight);
+-        painter->setOpacity(1.0);
++        // Krita Nova (patch 86): a light 30 % tint of the highlight colour over
++        // the item (was the full colour, hard-light blended), so the brush and
++        // its stroke stay readable; the border below marks the selection
++        painter->setCompositionMode(QPainter::CompositionMode_SourceOver);
++        painter->setOpacity(0.3);
+         painter->fillRect(option.rect, option.palette.highlight());
++        painter->setOpacity(1.0);
+ 
+         // highlight is not strong enough to pick out preset. draw border around it.
+         painter->setCompositionMode(QPainter::CompositionMode_SourceOver);
 diff --git a/libs/widgetutils/KisPopupButton.cpp b/libs/widgetutils/KisPopupButton.cpp
 index 04cc28b..10d4d6e 100644
 --- a/libs/widgetutils/KisPopupButton.cpp
@@ -753,3 +797,19 @@ index 4fa657f..6a0b6f5 100644
              rect.adjust(-4, -4, 0, 4);
          } else if (style == "fusion") {
              rect.adjust(-2, -1, 2, 1);
+diff --git a/plugins/paintops/libpaintop/kis_predefined_brush_chooser.cpp b/plugins/paintops/libpaintop/kis_predefined_brush_chooser.cpp
+index 9064bc0..7ca8074 100644
+--- a/plugins/paintops/libpaintop/kis_predefined_brush_chooser.cpp
++++ b/plugins/paintops/libpaintop/kis_predefined_brush_chooser.cpp
+@@ -142,8 +142,9 @@ void KisBrushDelegate::paint(QPainter * painter, const QStyleOptionViewItem & op
+         painter->setClipRect(option.rect);
+         painter->setPen(QPen(option.palette.highlight(), 2.0));
+         KritaUtils::renderExactRect(painter, itemRect);
+-        painter->setCompositionMode(QPainter::CompositionMode_HardLight);
+-        painter->setOpacity(0.65);
++        // Krita Nova (patch 86): a light 30 % tint, like the preset lists
++        painter->setCompositionMode(QPainter::CompositionMode_SourceOver);
++        painter->setOpacity(0.3);
+         painter->fillRect(itemRect, option.palette.highlight());
+     }
+ 

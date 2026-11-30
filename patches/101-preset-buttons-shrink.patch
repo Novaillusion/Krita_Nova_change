@@ -54,10 +54,10 @@ index 61677da..ad4821e 100644
          } else if (!elided && wasElided && button->property("_novaElidedTip").toBool()) {
              button->setToolTip(QString());
 diff --git a/libs/ui/widgets/kis_preset_chooser.cpp b/libs/ui/widgets/kis_preset_chooser.cpp
-index d4a5ccf..8f7e687 100644
+index d9947c2..07518d9 100644
 --- a/libs/ui/widgets/kis_preset_chooser.cpp
 +++ b/libs/ui/widgets/kis_preset_chooser.cpp
-@@ -264,6 +264,14 @@ KisPresetChooser::KisPresetChooser(QWidget *parent)
+@@ -268,6 +268,14 @@ KisPresetChooser::KisPresetChooser(QWidget *parent)
      exportPresets->setToolTip(i18n("Save the brush presets of the shown category as a bundle, with their brush tips"));
      connect(exportPresets, &QPushButton::clicked, this, [triggerAction]() { triggerAction("export_brush_presets"); });
  
