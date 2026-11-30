@@ -11,12 +11,15 @@ buttons above and below them:
   storage buttons) vertically centred on one line, and 10 px between it and
   the list in the vertical layout, so the row sits in the middle between
   the docker title and the list (12 px either side of the name's box);
+  and the tag row no longer keeps the short layouts' row stretch when the
+  docker grows into the vertical layout (it took two thirds of the height,
+  leaving a big empty space at startup);
 - the QML ResourceView ("Search..." and "Search in tag", e.g. in the text
   tool's choosers): the same margins and spacing, and 4 px at the sides of
   the import / remove buttons row.
 
 diff --git a/libs/resourcewidgets/KisResourceItemChooser.cpp b/libs/resourcewidgets/KisResourceItemChooser.cpp
-index 56356fb..707ba67 100644
+index 56356fb..2dda6d9 100644
 --- a/libs/resourcewidgets/KisResourceItemChooser.cpp
 +++ b/libs/resourcewidgets/KisResourceItemChooser.cpp
 @@ -700,6 +700,8 @@ void KisResourceItemChooser::showEvent(QShowEvent *event)
@@ -28,7 +31,7 @@ index 56356fb..707ba67 100644
      d->horzSplitter->hide();
      d->left->hide();
      d->right->hide();
-@@ -727,10 +729,16 @@ void KisResourceItemChooser::applyVerticalLayout()
+@@ -727,10 +729,21 @@ void KisResourceItemChooser::applyVerticalLayout()
      d->view->setItemSize(QSize(chooserSync->baseLength(), chooserSync->baseLength()));
  
      QGridLayout* thisLayout = dynamic_cast<QGridLayout*>(layout());
@@ -45,6 +48,11 @@ index 56356fb..707ba67 100644
 +    // title text (KoDockWidgetTitleBar), the docker's 5 px top margin and the
 +    // field's own 2 px margin = 12 px; below it: the field's 2 px + 10 px here.
 +    d->resourcesSplitter->setContentsMargins(0, 10, 0, 0);
++    // Krita Nova: only the list stretches. The short layouts give row 0
++    // (where their splitter sat) a stretch of 2; a docker that starts small
++    // and then grows kept it, and the tag row took two thirds of the height,
++    // with the pack name floating in a big empty space above the list
++    thisLayout->setRowStretch(0, 0);
      thisLayout->setRowStretch(1, 1);
      thisLayout->addWidget(d->tagManager->tagFilterWidget(), 2, 0, 1, 3);
      thisLayout->addWidget(d->importExportBtns, 3, 0, 1, 3);
