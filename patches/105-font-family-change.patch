@@ -17,6 +17,12 @@ selected characters that have no font of their own (they showed the default
 family, "Lucida Sans Typewriter" on Windows, after the text's font was
 changed in the docker), and update when the text's font changes.
 
+The font boxes (and every resource box built on ResourcePopup) no longer
+re-apply their text when they merely lose focus: editingFinished also fires
+then, and wrote whatever the box showed - a stand-in name such as "Lucida
+Sans Typewriter", or the list's first font "8514oem" - over the font just
+picked. Only typed text is applied on Enter / leaving the field.
+
 diff --git a/plugins/dockers/textproperties/qml/FontFamily.qml b/plugins/dockers/textproperties/qml/FontFamily.qml
 index 729ae04..8cc3f54 100644
 --- a/plugins/dockers/textproperties/qml/FontFamily.qml
@@ -143,3 +149,37 @@ index 67be4ba..82fccef 100644
  
      function anchorIs(anchor) {
          return paragraphProps ? paragraphProps.textAnchor === anchor : false;
+diff --git a/qmlmodules/components/qml/ResourcePopup.qml b/qmlmodules/components/qml/ResourcePopup.qml
+index c8892af..b8f3a3e 100644
+--- a/qmlmodules/components/qml/ResourcePopup.qml
++++ b/qmlmodules/components/qml/ResourcePopup.qml
+@@ -99,7 +99,21 @@ Button {
+         warnColorBorder: palControl.theme.window.neutralTextColor;
+         readOnly: !resourceCmb.enabled;
+ 
++        // Krita Nova (patch 105): whether the user typed in the field since
++        // it was last applied
++        property bool userEdited: false;
++
+         onEditingFinished: {
++            // Krita Nova (patch 105): only apply what the user typed. Editing
++            // also "finishes" when the field merely loses focus (clicking the
++            // canvas or another docker); it then re-applied whatever the
++            // field showed - a stand-in name like "Lucida Sans Typewriter" or
++            // the list's first font ("8514oem") - over the font just picked
++            if (!userEdited) {
++                completerPopup.close();
++                return;
++            }
++            userEdited = false;
+             if (completerPopup.visible) {
+                 completerView.applyHighlightedIndex();
+             }
+@@ -115,6 +129,7 @@ Button {
+         }
+ 
+         onTextEdited: {
++            userEdited = true;
+             stopWarning();
+             modelWrapper.searchText = text;
+             completerView.highlightedIndex = 0;
