@@ -8,7 +8,9 @@ Every docker's contents get room from its edges, docked or not (6 px at
 the sides and bottom, 5 px under the title bar), so nothing touches the
 edges. While undocked, contents that paint their own square background to
 the edge (Tool Options' scroll area) are also clipped to rounded bottom
-corners (NovaRoundClipFilter). QML dockers (Text Properties ...), which a
+corners (NovaRoundClipFilter): the corners that are corners of the
+window, so also the right ones of the toolbox, whose title bar runs down
+its left side. QML dockers (Text Properties ...), which a
 widget mask does not clip, are instead cleared to transparent while
 floating and blended over the rounded panel (KisQQuickWidget).
 
@@ -18,10 +20,10 @@ are at least the title's font height + 10 px tall, so the whole title
 (descenders too) shows.
 
 diff --git a/libs/ui/KisMainWindow.cpp b/libs/ui/KisMainWindow.cpp
-index 5d53187..ece220d 100644
+index 5d53187..97fa7ab 100644
 --- a/libs/ui/KisMainWindow.cpp
 +++ b/libs/ui/KisMainWindow.cpp
-@@ -396,6 +396,106 @@ public:
+@@ -396,6 +396,121 @@ public:
      }
  };
  
@@ -100,13 +102,28 @@ index 5d53187..ece220d 100644
 +        return;
 +    }
 +    const qreal radius = 6.0;
++    const int r = qCeil(radius);
 +    QPainterPath rounded;
 +    rounded.addRoundedRect(QRectF(w->rect()), radius, radius);
-+    // the rounded shape plus the whole top half (only the bottom corners are
-+    // rounded), as a union of regions: one path with both shapes would use
-+    // the odd-even rule and cut the overlapping top half away
-+    const QRegion region = QRegion(rounded.toFillPolygon().toPolygon())
-+            .united(QRegion(0, 0, w->width(), w->height() / 2 + 1));
++    // round only the corners of the contents that are corners of the floating
++    // window: usually the bottom two (the title bar covers the top ones), but
++    // all on the right for a docker whose title bar runs down its left side
++    // (the toolbox). The corners that stay square are added back as squares,
++    // as a union of regions: one path with both shapes would use the
++    // odd-even rule and cut the overlaps away.
++    const QRect inWindow(w->mapTo(dock, QPoint(0, 0)), w->size());
++    const QRect win = dock->rect();
++    const int slack = 3; // a pixel or two of frame between them still counts
++    const bool atLeft = inWindow.left() - win.left() <= slack;
++    const bool atRight = win.right() - inWindow.right() <= slack;
++    const bool atTop = inWindow.top() - win.top() <= slack;
++    const bool atBottom = win.bottom() - inWindow.bottom() <= slack;
++    QRegion region(rounded.toFillPolygon().toPolygon());
++    const int W = w->width(), H = w->height();
++    if (!(atTop && atLeft)) region += QRegion(0, 0, r, r);
++    if (!(atTop && atRight)) region += QRegion(W - r, 0, r, r);
++    if (!(atBottom && atLeft)) region += QRegion(0, H - r, r, r);
++    if (!(atBottom && atRight)) region += QRegion(W - r, H - r, r, r);
 +    w->setMask(region);
 +}
 +
@@ -128,7 +145,7 @@ index 5d53187..ece220d 100644
  #ifdef Q_OS_ANDROID
  namespace {
  
-@@ -1180,56 +1280,6 @@ public:
+@@ -1180,56 +1295,6 @@ public:
      std::function<bool()> placeDocked;
  };
  
@@ -185,7 +202,7 @@ index 5d53187..ece220d 100644
  /**
   * Closes the "more" popup on any press outside it. Qt closes popups on mouse
   * presses only; on the canvas (which takes touch and tablet events itself)
-@@ -4617,10 +4667,31 @@ QDockWidget* KisMainWindow::createDockWidget(KoDockFactoryBase* factory)
+@@ -4617,10 +4682,31 @@ QDockWidget* KisMainWindow::createDockWidget(KoDockFactoryBase* factory)
              return 0;
          }
  
