@@ -20,7 +20,7 @@ are at least the title's font height + 10 px tall, so the whole title
 (descenders too) shows.
 
 diff --git a/libs/ui/KisMainWindow.cpp b/libs/ui/KisMainWindow.cpp
-index 5d53187..97fa7ab 100644
+index 5d53187..3ad4b3c 100644
 --- a/libs/ui/KisMainWindow.cpp
 +++ b/libs/ui/KisMainWindow.cpp
 @@ -396,6 +396,121 @@ public:
@@ -102,7 +102,7 @@ index 5d53187..97fa7ab 100644
 +        return;
 +    }
 +    const qreal radius = 6.0;
-+    const int r = qCeil(radius);
++    const int r = int(radius) + 1;
 +    QPainterPath rounded;
 +    rounded.addRoundedRect(QRectF(w->rect()), radius, radius);
 +    // round only the corners of the contents that are corners of the floating
