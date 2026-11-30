@@ -6,11 +6,11 @@ heights, so they did not line up. Every item is now one row tall (26 px):
 the font family, the style, the font size field, the alignment and panel
 toggles (now 26 px squares), and the text colour swatch (20 px, centred
 in its row). Items and rows are 8 px apart (the toggles in a group 2 px), and
-the bar keeps 6 px from the docker's sides, top and bottom; the font family and size fields are a little wider (190 / 170 px) so
+the bar keeps 6 px from the docker's sides, top and bottom; the font family and size fields are a little wider (190 / 180 px) so
 their text is not cut.
 
 diff --git a/plugins/dockers/textproperties/qml/NovaTextOptionsBar.qml b/plugins/dockers/textproperties/qml/NovaTextOptionsBar.qml
-index 155cb86..e124a8e 100644
+index 155cb86..dacc8e1 100644
 --- a/plugins/dockers/textproperties/qml/NovaTextOptionsBar.qml
 +++ b/plugins/dockers/textproperties/qml/NovaTextOptionsBar.qml
 @@ -19,7 +19,16 @@ import org.krita.components 1.0 as Kis
@@ -55,7 +55,7 @@ index 155cb86..e124a8e 100644
  
      NovaLengthField {
 -        width: 150;
-+        width: 170;
++        width: 180; // the field's parts are 6 px apart
 +        height: root.rowHeight;
          symbol: "tT";
          toolTipText: i18nc("@info:tooltip", "Font size");

@@ -36,6 +36,10 @@ direction ...) no longer takes its height from its label item, which it
 placed 4 px down: the box sat higher than its text and than the labels
 beside it. It is 24 px like the other fields, the label filling it.
 
+NovaLengthField (font size, tracking ... in the Character and Paragraph
+panels and the Text tool's options bar): 6 px between the symbol, the
+number and the unit box (was 2).
+
 diff --git a/plugins/dockers/textproperties/qml/LineHeight.qml b/plugins/dockers/textproperties/qml/LineHeight.qml
 index 36f8381..7a4bf91 100644
 --- a/plugins/dockers/textproperties/qml/LineHeight.qml
@@ -65,10 +69,20 @@ index bd2d46d..6811aa2 100644
          textRole: "description";
          valueRole: "value";
 diff --git a/plugins/dockers/textproperties/qml/NovaLengthField.qml b/plugins/dockers/textproperties/qml/NovaLengthField.qml
-index 3ce7005..7bd48d9 100644
+index 3ce7005..367dd98 100644
 --- a/plugins/dockers/textproperties/qml/NovaLengthField.qml
 +++ b/plugins/dockers/textproperties/qml/NovaLengthField.qml
-@@ -79,6 +79,9 @@ RowLayout {
+@@ -17,7 +17,8 @@ import org.krita.components 1.0 as Kis
+  */
+ RowLayout {
+     id: field;
+-    spacing: 2;
++    // Krita Nova: room between the symbol, the number and the unit box
++    spacing: 6;
+ 
+     property KoSvgTextPropertiesModel textProperties;
+     property CssLengthPercentageModel lengthModel;
+@@ -79,6 +80,9 @@ RowLayout {
      Kis.DoubleSliderSpinBox {
          id: spin;
          Layout.fillWidth: true;
