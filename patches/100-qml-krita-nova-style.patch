@@ -24,6 +24,10 @@ from the theme saved in kritarc; QT_QUICK_CONTROLS_STYLE still wins. The
 "+Fusion" file selector variants (Krita's Fusion tab fix) do not apply
 with it.
 
+The unit drop-downs next to number fields (UnitComboBox: pt, mm, % ... for
+the font size, line height, spacing ...) are as tall as their field and
+centred on its line; they were a few pixels taller.
+
 diff --git a/plugins/dockers/textproperties/qml/TextProperties.qml b/plugins/dockers/textproperties/qml/TextProperties.qml
 index dc49471..bb156c6 100644
 --- a/plugins/dockers/textproperties/qml/TextProperties.qml
@@ -64,6 +68,31 @@ index a4c70eb..c259678 100644
  
          Kis.ThemedControl {
              id: paletteControl;
+diff --git a/plugins/dockers/textproperties/qml/UnitComboBox.qml b/plugins/dockers/textproperties/qml/UnitComboBox.qml
+index fd360c1..821cc03 100644
+--- a/plugins/dockers/textproperties/qml/UnitComboBox.qml
++++ b/plugins/dockers/textproperties/qml/UnitComboBox.qml
+@@ -3,6 +3,7 @@
+  *
+  *  SPDX-License-Identifier: GPL-2.0-or-later
+  */
++import QtQuick.Layouts 1.12
+ import QtQuick 2.15
+ import QtQuick.Controls 2.15
+ import org.krita.flake.text 1.0
+@@ -22,6 +23,12 @@ SqueezedComboBox {
+ 
+     wheelEnabled: true;
+ 
++    // Krita Nova (patch 100): as tall as the number field it belongs to
++    // (font size, line height, letter spacing ...), and on its line, not
++    // taller than it as before
++    implicitHeight: spinBoxControl && spinBoxControl.height > 0 ? spinBoxControl.height : 24;
++    Layout.alignment: Qt.AlignVCenter;
++
+     TextMetrics {
+         id: symbolWidth;
+         font: root.font;
 diff --git a/qmlmodules/widgets/CMakeLists.txt b/qmlmodules/widgets/CMakeLists.txt
 index 37b9c7a..6ae8d83 100644
 --- a/qmlmodules/widgets/CMakeLists.txt
