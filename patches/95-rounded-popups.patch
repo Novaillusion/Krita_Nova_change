@@ -14,24 +14,27 @@ rounded panel.
 
 A menu shown inside such a popup (the brush editor's Display / Icon Size
 menu) gets no rounded panel of its own any more: KisPopupButton marks it
-novaEmbedded, the theme leaves it transparent and frameless, so it does
+novaEmbedded, the theme leaves it transparent (with a transparent border, so it keeps
+its size and its icon size slider), so it does
 not show as a second box inside the popup.
 
 diff --git a/libs/ui/thememanager.cpp b/libs/ui/thememanager.cpp
-index 2170c6e..af3860f 100644
+index 2170c6e..a9e0b18 100644
 --- a/libs/ui/thememanager.cpp
 +++ b/libs/ui/thememanager.cpp
-@@ -340,6 +340,9 @@ QCheckBox::indicator:indeterminate:disabled, QGroupBox::indicator:checked:disabl
+@@ -340,6 +340,11 @@ QCheckBox::indicator:indeterminate:disabled, QGroupBox::indicator:checked:disabl
      background-color: #5d6b7e; border-color: #5d6b7e;
  }
  
 +/* a menu inside a popup button's popup: the popup is its panel */
-+QMenu[novaEmbedded="true"] { background-color: transparent; border: none; }
++/* (a transparent border, not none: the menu keeps the size it was laid out
++   for, otherwise its last row - the icon size slider - fell outside it) */
++QMenu[novaEmbedded="true"] { background-color: transparent; border: 1px solid transparent; }
 +
  /* separator lines: one dark line, not a sunken dark + light pair */
  QFrame[frameShape="4"] {
      border: none; background-color: #404040; min-height: 1px; max-height: 1px;
-@@ -449,7 +452,10 @@ public:
+@@ -449,7 +454,10 @@ public:
              // Tag menu of the resource dockers); the menu paints its items on
              // top, and the style sheet's own background where it applies
              QMenu *menu = qobject_cast<QMenu *>(watched);
@@ -44,7 +47,7 @@ index 2170c6e..af3860f 100644
                  p.setRenderHint(QPainter::Antialiasing, true);
                  p.setPen(QPen(QColor(0x38, 0x38, 0x38), 1.0));
 diff --git a/libs/widgetutils/KisPopupButton.cpp b/libs/widgetutils/KisPopupButton.cpp
-index 10d4d6e..4a239c1 100644
+index 10d4d6e..2672cf5 100644
 --- a/libs/widgetutils/KisPopupButton.cpp
 +++ b/libs/widgetutils/KisPopupButton.cpp
 @@ -25,6 +25,7 @@
@@ -145,16 +148,17 @@ index 10d4d6e..4a239c1 100644
  
      bool eventFilter(QObject *watched, QEvent *event) override
      {
-@@ -300,6 +319,12 @@ void KisPopupButton::setPopupWidget(QWidget* widget)
+@@ -300,6 +319,13 @@ void KisPopupButton::setPopupWidget(QWidget* widget)
          }
  
          if (menu) {
 +            // Krita Nova (patch 95): the rounded popup is the menu's panel;
 +            // the theme draws no second panel or frame inside it
 +            menu->setProperty("novaEmbedded", true);
-+            menu->style()->unpolish(menu);
-+            menu->style()->polish(menu);
-+            menu->update();
++            // apply the property selector through a full style sheet update,
++            // which also lays the menu's items out again
++            menu->setStyleSheet(menu->styleSheet());
++            menu->adjustSize();
              // The menu may decide to hide itself in response to user input.
              // Compensate for that by catching the situation where we'd hide
              // the menu while the frame is still up and show it again.
