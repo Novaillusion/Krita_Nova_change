@@ -13,8 +13,92 @@ font family takes is written to the log as a warning starting with
   and when the text tool reports the text's or the selection's properties
   back (KisTextPropertiesManager).
 
+Also: how fontconfig was set up at startup (FONTCONFIG_PATH, whether the
+configuration loaded, its font folders, how many fonts it found and where
+Arial is), and for each font lookup the requested families, the candidate
+files Krita's font index suggested and fontconfig's best matches
+(KoFontRegistry); and the name the font boxes display for a family
+(KisFontFunctions::wwsFontFamilyName).
+
 To be removed once the cause is fixed.
 
+diff --git a/libs/flake/text/KoFontRegistry.cpp b/libs/flake/text/KoFontRegistry.cpp
+index a528a49..5e58da4 100644
+--- a/libs/flake/text/KoFontRegistry.cpp
++++ b/libs/flake/text/KoFontRegistry.cpp
+@@ -134,13 +134,43 @@ public:
+                 }
+             }
+         }
+-        if (!FcConfigParseAndLoad(config, nullptr, FcTrue)) {
++        const bool novaLoaded = FcConfigParseAndLoad(config, nullptr, FcTrue);
++        if (!novaLoaded) {
+             errorFlake << "Failed loading the Fontconfig configuration";
+             config = FcConfigGetCurrent();
+         } else {
+             FcConfigSetCurrent(config);
+         }
+         m_config.reset(config);
++        // Krita Nova (patch 107, temporary): how fontconfig was set up
++        {
++            qWarning().noquote() << "[NovaFont] fontconfig: FONTCONFIG_PATH =" << qgetenv("FONTCONFIG_PATH")
++                                 << "FONTCONFIG_FILE =" << qgetenv("FONTCONFIG_FILE")
++                                 << "config loaded =" << novaLoaded;
++            FcStrList *dirs = FcConfigGetFontDirs(config);
++            QStringList dirNames;
++            while (FcChar8 *d = FcStrListNext(dirs)) dirNames << QString::fromUtf8(reinterpret_cast<char *>(d));
++            FcStrListDone(dirs);
++            qWarning().noquote() << "[NovaFont] fontconfig: font dirs =" << dirNames.join(" | ");
++            FcPatternSP all(FcPatternCreate());
++            FcObjectSet *os = FcObjectSetBuild(FC_FAMILY, FC_FILE, nullptr);
++            FcFontSet *set = FcFontList(config, all.data(), os);
++            qWarning().noquote() << "[NovaFont] fontconfig: fonts found =" << (set ? set->nfont : -1);
++            int shown = 0;
++            for (int i = 0; set && i < set->nfont && shown < 3; i++) {
++                FcChar8 *fam = nullptr;
++                if (FcPatternGetString(set->fonts[i], FC_FAMILY, 0, &fam) == FcResultMatch
++                        && QString::fromUtf8(reinterpret_cast<char *>(fam)).startsWith("Arial")) {
++                    FcChar8 *file = nullptr;
++                    FcPatternGetString(set->fonts[i], FC_FILE, 0, &file);
++                    qWarning().noquote() << "[NovaFont] fontconfig: has" << reinterpret_cast<char *>(fam)
++                                         << "at" << (file ? reinterpret_cast<char *>(file) : "?");
++                    shown++;
++                }
++            }
++            if (set) FcFontSetDestroy(set);
++            FcObjectSetDestroy(os);
++        }
+ 
+         // Add fonts folder from resource folder.
+         const QString fontsFolder = KoResourcePaths::saveLocation("data", "/fonts/", true);
+@@ -352,6 +382,11 @@ std::vector<FT_FaceSP> KoFontRegistry::facesForCSSValues(QVector<int> &lengths,
+                                                             xRes,
+                                                             yRes);
+         d->suggestedFileNames().insert(suggestedHash, candidates);
++        // Krita Nova (patch 107, temporary)
++        QStringList novaFiles;
++        Q_FOREACH (const KoFFWWSConverter::FontFileEntry &e, candidates) novaFiles << e.fileName;
++        qWarning().noquote() << "[NovaFont] font lookup: families" << info.families.join(", ")
++                             << "weight" << info.weight << "-> candidate files:" << (novaFiles.isEmpty() ? QString("(none)") : novaFiles.join(" | "));
+     }
+ 
+     QVector<KoFFWWSConverter::FontFileEntry> fonts;
+@@ -429,6 +464,15 @@ std::vector<FT_FaceSP> KoFontRegistry::facesForCSSValues(QVector<int> &lengths,
+                 FcCharSet *cs = nullptr;
+                 FcFontSetSP avalue(FcFontSort(FcConfigGetCurrent(), p.data(), FcFalse, &cs, &result));
+                 charSet.reset(cs);
++                // Krita Nova (patch 107, temporary): the best matches fontconfig found
++                QStringList novaMatches;
++                for (int k = 0; avalue && k < avalue->nfont && k < 3; k++) {
++                    FcChar8 *file = nullptr;
++                    FcPatternGetString(avalue->fonts[k], FC_FILE, 0, &file);
++                    novaMatches << (file ? QString::fromUtf8(reinterpret_cast<char *>(file)) : QString("?"));
++                }
++                qWarning().noquote() << "[NovaFont] font lookup: families" << info.families.join(", ")
++                                     << "-> fontconfig best matches:" << novaMatches.join(" | ");
+                 d->sets().insert(patternHash, avalue);
+                 return avalue;
+             }
 diff --git a/libs/ui/KisTextPropertiesManager.cpp b/libs/ui/KisTextPropertiesManager.cpp
 index 3ac1f55..a776efa 100644
 --- a/libs/ui/KisTextPropertiesManager.cpp
@@ -184,3 +268,21 @@ index 82fccef..ee8ba91 100644
                  root.props.fontFamilies = families;
              }
          }
+diff --git a/qmlmodules/components/KisFontFunctions.cpp b/qmlmodules/components/KisFontFunctions.cpp
+index 5c8b3bc..2ba90f2 100644
+--- a/qmlmodules/components/KisFontFunctions.cpp
++++ b/qmlmodules/components/KisFontFunctions.cpp
+@@ -6,10 +6,13 @@
+ #include "KisFontFunctions.h"
+ #include <KoWritingSystemUtils.h>
+ #include <KoFontRegistry.h>
++#include <QDebug>
+ 
+ QString KisFontFunctions::wwsFontFamilyName(QString familyName)
+ {
+     std::optional<QString> name = KoFontRegistry::instance()->wwsNameByFamilyName(familyName);
++    // Krita Nova (patch 107, temporary)
++    qWarning().noquote() << "[NovaFont] display name:" << familyName << "->" << (name ? name.value() : QString("(not found)"));
+     if (!name) {
+         return familyName;
+     }
