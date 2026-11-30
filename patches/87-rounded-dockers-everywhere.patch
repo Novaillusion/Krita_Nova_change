@@ -19,6 +19,9 @@ title, 6 px after the buttons, 3 px above and below (was 2, 0, 2, 0), and
 are at least the title's font height + 10 px tall, so the whole title
 (descenders too) shows.
 
+The tool options docker keeps 10 px between the options and its sides
+(KoToolDocker, was 4 px).
+
 diff --git a/libs/ui/KisMainWindow.cpp b/libs/ui/KisMainWindow.cpp
 index 5d53187..3ad4b3c 100644
 --- a/libs/ui/KisMainWindow.cpp
@@ -252,6 +255,21 @@ index e98e32a..d4ccb77 100644
      layout->setSpacing(SPACING);
      layout->addWidget(d->lockButton);
      layout->addWidget(d->titleLabel, 1);
+diff --git a/libs/widgets/KoToolDocker.cpp b/libs/widgets/KoToolDocker.cpp
+index b0e5302..31d0d08 100644
+--- a/libs/widgets/KoToolDocker.cpp
++++ b/libs/widgets/KoToolDocker.cpp
+@@ -153,7 +153,9 @@ KoToolDocker::KoToolDocker(QWidget *parent)
+ 
+     d->housekeeperWidget = new QWidget();
+     d->housekeeperLayout = new QGridLayout;
+-    d->housekeeperLayout->setContentsMargins(4,4,4,0);
++    // Krita Nova (patch 87): room between the tool options and the docker's
++    // edges (the labels were 4 px from the left edge)
++    d->housekeeperLayout->setContentsMargins(10, 6, 10, 4);
+     d->housekeeperLayout->setSizeConstraint(QLayout::SetMinAndMaxSize);
+     d->housekeeperMainLayout =
+         new QBoxLayout(QBoxLayout::TopToBottom, d->housekeeperWidget);
 diff --git a/qmlmodules/widgets/KisQQuickWidget.cpp b/qmlmodules/widgets/KisQQuickWidget.cpp
 index 96c82c9..f1bbec8 100644
 --- a/qmlmodules/widgets/KisQQuickWidget.cpp

@@ -6,14 +6,15 @@ heights, so they did not line up. Every item is now one row tall (26 px):
 the font family, the style, the font size field, the alignment and panel
 toggles (now 26 px squares), and the text colour swatch (20 px, centred
 in its row). Items and rows are 8 px apart (the toggles in a group 2 px), and
-the bar keeps 6 px from the docker's sides, top and bottom; the font family and size fields are a little wider (190 / 180 px) so
+the bar keeps 6 px from the docker's top and bottom (the docker itself
+keeps 10 px at the sides); the font family and size fields are a little wider (190 / 180 px) so
 their text is not cut.
 Each item sits in a row-tall box and is centred in it, so the font boxes,
 the size field, the toggles and the colour swatch share one centre line
 (the font boxes were drawn higher than the rest).
 
 diff --git a/plugins/dockers/textproperties/qml/NovaTextOptionsBar.qml b/plugins/dockers/textproperties/qml/NovaTextOptionsBar.qml
-index 155cb86..096c303 100644
+index 155cb86..67be4ba 100644
 --- a/plugins/dockers/textproperties/qml/NovaTextOptionsBar.qml
 +++ b/plugins/dockers/textproperties/qml/NovaTextOptionsBar.qml
 @@ -19,7 +19,16 @@ import org.krita.components 1.0 as Kis
@@ -23,12 +24,12 @@ index 155cb86..096c303 100644
 -    spacing: 4;
 +    // Krita Nova (patch 102): every item is one row tall, so they line up
 +    // (a Flow puts items at the top of their row); 8 px between items and
-+    // between rows, the same room as in the other dockers, 6 px from the
-+    // docker's sides and 6 px above and below the rows
++    // between rows, the same room as in the other dockers; the tool options
++    // docker keeps 10 px at the sides itself, and 6 px above and below
 +    spacing: 8;
 +    property int rowHeight: 26;
-+    leftPadding: 6;
-+    rightPadding: 6;
++    leftPadding: 0;
++    rightPadding: 0;
 +    topPadding: 6;
 +    bottomPadding: 6;
  
