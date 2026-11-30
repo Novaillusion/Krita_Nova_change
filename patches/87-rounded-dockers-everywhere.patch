@@ -22,11 +22,15 @@ are at least the title's font height + 10 px tall, so the whole title
 The tool options docker keeps 10 px between the options and its sides
 (KoToolDocker, was 4 px).
 
+On Windows a floating docker is also cut to its rounded shape with a window
+region (RoundedPanelPainter): windows holding a QML view are composed with
+OpenGL and could lose their transparency, which showed the corners black.
+
 diff --git a/libs/ui/KisMainWindow.cpp b/libs/ui/KisMainWindow.cpp
-index 5d53187..341ad13 100644
+index 5d53187..f40cdaf 100644
 --- a/libs/ui/KisMainWindow.cpp
 +++ b/libs/ui/KisMainWindow.cpp
-@@ -396,6 +396,115 @@ public:
+@@ -396,6 +396,134 @@ public:
      }
  };
  
@@ -53,6 +57,25 @@ index 5d53187..341ad13 100644
 +protected:
 +    bool eventFilter(QObject *watched, QEvent *event) override
 +    {
++#ifdef Q_OS_WIN
++        // Krita Nova (patch 87): on Windows also cut the window itself to the
++        // rounded shape. A window holding a QML view (Text Properties, Tool
++        // Options with the Text tool's bar) is composed with OpenGL and can
++        // lose its transparency, which showed the corners outside the
++        // rounded panel black; a window region clips them whatever happens
++        if (event->type() == QEvent::Resize || event->type() == QEvent::Show) {
++            QWidget *widget = static_cast<QWidget *>(watched);
++            const qreal radius = widget->property("_kritanova_squareCorners").toBool() ? 0.0 : m_radius;
++            if (widget->isWindow() && radius > 0.0) {
++                QPainterPath shape;
++                shape.addRoundedRect(QRectF(widget->rect()), radius, radius);
++                widget->setMask(QRegion(shape.toFillPolygon().toPolygon()));
++            } else if (!widget->mask().isEmpty()) {
++                widget->clearMask();
++            }
++            return false;
++        }
++#endif
 +        if (event->type() != QEvent::Paint) return false;
 +        QWidget *widget = static_cast<QWidget *>(watched);
 +        // only as a window of its own (a docker while it is floating)
@@ -142,7 +165,7 @@ index 5d53187..341ad13 100644
  #ifdef Q_OS_ANDROID
  namespace {
  
-@@ -1180,56 +1289,6 @@ public:
+@@ -1180,56 +1308,6 @@ public:
      std::function<bool()> placeDocked;
  };
  
@@ -199,7 +222,7 @@ index 5d53187..341ad13 100644
  /**
   * Closes the "more" popup on any press outside it. Qt closes popups on mouse
   * presses only; on the canvas (which takes touch and tablet events itself)
-@@ -4617,10 +4676,44 @@ QDockWidget* KisMainWindow::createDockWidget(KoDockFactoryBase* factory)
+@@ -4617,10 +4695,44 @@ QDockWidget* KisMainWindow::createDockWidget(KoDockFactoryBase* factory)
              return 0;
          }
  
