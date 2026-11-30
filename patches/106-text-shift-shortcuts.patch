@@ -1,0 +1,35 @@
+Krita Nova 106 - typing capital letters in a text never triggers shortcuts
+
+While editing a text with the Text tool, Shift + a letter could trigger
+Krita's shortcut for that key instead of typing the capital letter: Shift+M
+opened the MyPaint shade selector over the canvas (also KDE bug 515964,
+"Text Tool doesn't ignore shortcut modifiers").
+
+The tool proxy is what tells Qt that a key typed into a text is not a
+shortcut (it accepts the ShortcutOverride event for keys without a
+modifier or with only Shift). KisInputManager let it see that event only
+when no canvas input shortcut was running, and a held Shift can count as
+one. It now always passes ShortcutOverride to the tool proxy first; the
+tool proxy still only accepts it while a text is being edited.
+
+diff --git a/libs/ui/input/kis_input_manager.cpp b/libs/ui/input/kis_input_manager.cpp
+index 6dfd2fd..67a58d7 100644
+--- a/libs/ui/input/kis_input_manager.cpp
++++ b/libs/ui/input/kis_input_manager.cpp
+@@ -193,6 +193,16 @@ bool KisInputManager::eventFilter(QObject* object, QEvent* event)
+ 
+     if (d->eventEater.eventFilter(object, event)) return false;
+ 
++    // Krita Nova (patch 106): while a text is being typed, a key with no
++    // modifier or with Shift (a capital letter) is for the text, never a
++    // shortcut. The tool proxy accepts the ShortcutOverride for that, but
++    // only got to see it when no canvas input shortcut was running - and
++    // holding Shift can count as one - so Shift+M opened the MyPaint shade
++    // selector instead of typing "M" (also KDE bug 515964).
++    if (event->type() == QEvent::ShortcutOverride && d->toolProxy) {
++        d->toolProxy->processEvent(event);
++    }
++
+     if (!d->matcher.hasRunningShortcut()) {
+ 
+         int savedPriorityEventFilterSeqNo = d->priorityEventFilterSeqNo;
