@@ -26,8 +26,67 @@ with it.
 
 The unit drop-downs next to number fields (UnitComboBox: pt, mm, % ... for
 the font size, line height, spacing ...) are as tall as their field and
-centred on its line; they were a few pixels taller.
+centred on its line; they were a few pixels taller. The same for the
+unit boxes of Line Height, Tab Size and the Character panel's leading,
+and in the Text tool's options bar the font size field fills its 26 px
+row, so its unit box is as tall as the font boxes beside it.
 
+diff --git a/plugins/dockers/textproperties/qml/LineHeight.qml b/plugins/dockers/textproperties/qml/LineHeight.qml
+index 36f8381..7a4bf91 100644
+--- a/plugins/dockers/textproperties/qml/LineHeight.qml
++++ b/plugins/dockers/textproperties/qml/LineHeight.qml
+@@ -171,6 +171,9 @@ TextPropertyBase {
+ 
+             SqueezedComboBox {
+                 id: lineHeightUnitCmb;
++                // Krita Nova (patch 100): as tall as the number field next to it
++                implicitHeight: lineHeightSpn.height > 0 ? lineHeightSpn.height : 24;
++                Layout.alignment: Qt.AlignVCenter;
+                 model: converter.userUnitModel;
+                 textRole: "description";
+                 valueRole: "value";
+diff --git a/plugins/dockers/textproperties/qml/NovaLeadingField.qml b/plugins/dockers/textproperties/qml/NovaLeadingField.qml
+index bd2d46d..6811aa2 100644
+--- a/plugins/dockers/textproperties/qml/NovaLeadingField.qml
++++ b/plugins/dockers/textproperties/qml/NovaLeadingField.qml
+@@ -110,6 +110,9 @@ RowLayout {
+ 
+     SqueezedComboBox {
+         id: unitCmb;
++        // Krita Nova (patch 100): as tall as the number field next to it
++        implicitHeight: spin.height > 0 ? spin.height : 24;
++        Layout.alignment: Qt.AlignVCenter;
+         model: converter.userUnitModel;
+         textRole: "description";
+         valueRole: "value";
+diff --git a/plugins/dockers/textproperties/qml/NovaLengthField.qml b/plugins/dockers/textproperties/qml/NovaLengthField.qml
+index 3ce7005..7bd48d9 100644
+--- a/plugins/dockers/textproperties/qml/NovaLengthField.qml
++++ b/plugins/dockers/textproperties/qml/NovaLengthField.qml
+@@ -79,6 +79,9 @@ RowLayout {
+     Kis.DoubleSliderSpinBox {
+         id: spin;
+         Layout.fillWidth: true;
++        // Krita Nova: as tall as the field's row (26 px in the Text tool's
++        // options bar); the unit box takes its height from it
++        Layout.fillHeight: true;
+         Layout.minimumWidth: 48;
+         dFrom: 0;
+         dTo: 999;
+diff --git a/plugins/dockers/textproperties/qml/TabSize.qml b/plugins/dockers/textproperties/qml/TabSize.qml
+index e1726a3..5dbba76 100644
+--- a/plugins/dockers/textproperties/qml/TabSize.qml
++++ b/plugins/dockers/textproperties/qml/TabSize.qml
+@@ -125,6 +125,9 @@ TextPropertyBase {
+         }
+         SqueezedComboBox {
+             id: tabSizeUnitCmb;
++            // Krita Nova (patch 100): as tall as the number field next to it
++            implicitHeight: tabSizeSpn.height > 0 ? tabSizeSpn.height : 24;
++            Layout.alignment: Qt.AlignVCenter;
+             model:converter.userUnitModel;
+             textRole: "description";
+             valueRole: "value";
 diff --git a/plugins/dockers/textproperties/qml/TextProperties.qml b/plugins/dockers/textproperties/qml/TextProperties.qml
 index dc49471..bb156c6 100644
 --- a/plugins/dockers/textproperties/qml/TextProperties.qml
