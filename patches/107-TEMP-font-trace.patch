@@ -161,10 +161,10 @@ index 8cc3f54..bf79eb5 100644
          }
      }
 diff --git a/plugins/dockers/textproperties/qml/NovaCharacterPanel.qml b/plugins/dockers/textproperties/qml/NovaCharacterPanel.qml
-index f352327..142e57e 100644
+index e1af0e2..99187e8 100644
 --- a/plugins/dockers/textproperties/qml/NovaCharacterPanel.qml
 +++ b/plugins/dockers/textproperties/qml/NovaCharacterPanel.qml
-@@ -124,6 +124,7 @@ Control {
+@@ -139,6 +139,7 @@ Control {
                      } else {
                          families = [resourceName];
                      }
@@ -173,10 +173,10 @@ index f352327..142e57e 100644
                  }
              }
 diff --git a/plugins/dockers/textproperties/qml/NovaTextOptionsBar.qml b/plugins/dockers/textproperties/qml/NovaTextOptionsBar.qml
-index 67be4ba..20aee1c 100644
+index 82fccef..ee8ba91 100644
 --- a/plugins/dockers/textproperties/qml/NovaTextOptionsBar.qml
 +++ b/plugins/dockers/textproperties/qml/NovaTextOptionsBar.qml
-@@ -112,6 +112,7 @@ Flow {
+@@ -127,6 +127,7 @@ Flow {
                  } else {
                      families = [resourceName];
                  }

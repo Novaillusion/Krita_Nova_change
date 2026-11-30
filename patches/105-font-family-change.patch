@@ -1,4 +1,4 @@
-Krita Nova 105 - the Text Properties docker can change the font family again
+Krita Nova 105 - changing the font family works again
 
 Picking a font in the Text Properties docker's Font Family field (from the
 list or by typing) did not change the text; the field went back to the old
@@ -11,6 +11,11 @@ FontFamily.qml now assigns a changed copy of the list (slice, change, assign)
 when the main font is picked, when a fallback font is changed, and when a
 fallback font is added or removed (those changed the list in place and were
 not applied until something else changed).
+
+The Tool Options bar and the Character panel show the text's font for
+selected characters that have no font of their own (they showed the default
+family, "Lucida Sans Typewriter" on Windows, after the text's font was
+changed in the docker), and update when the text's font changes.
 
 diff --git a/plugins/dockers/textproperties/qml/FontFamily.qml b/plugins/dockers/textproperties/qml/FontFamily.qml
 index 729ae04..8cc3f54 100644
@@ -72,3 +77,69 @@ index 729ae04..8cc3f54 100644
          }
  
  
+diff --git a/plugins/dockers/textproperties/qml/NovaCharacterPanel.qml b/plugins/dockers/textproperties/qml/NovaCharacterPanel.qml
+index f352327..e1af0e2 100644
+--- a/plugins/dockers/textproperties/qml/NovaCharacterPanel.qml
++++ b/plugins/dockers/textproperties/qml/NovaCharacterPanel.qml
+@@ -55,6 +55,15 @@ Control {
+         if (!props) return;
+         blockSignals = true;
+         let families = props.fontFamilies;
++        // Krita Nova: selected characters with no font of their own use the
++        // text's font - show that, not the default family (which showed as
++        // "Lucida Sans Typewriter" after the font of the text was changed)
++        const para = root.canvasObserver.textProperties;
++        if (para && props !== para
++                && (families.length === 0 || props.fontFamiliesState === KoSvgTextPropertiesModel.PropertyUnset)
++                && para.fontFamilies.length > 0) {
++            families = para.fontFamilies;
++        }
+         if (families.length > 0) {
+             let name = fontFunctions.wwsFontFamilyName(families[0]);
+             if (name !== familyCmb.modelWrapper.resourceFilename) {
+@@ -80,6 +89,12 @@ Control {
+         function onFontWidthChanged() { root.refreshFamilyAndStyle(); }
+         function onFontStyleChanged() { root.refreshFamilyAndStyle(); }
+     }
++    Connections {
++        // the text's font, which selected characters without their own show
++        target: root.canvasObserver.textProperties;
++        ignoreUnknownSignals: true;
++        function onFontFamiliesChanged() { root.refreshFamilyAndStyle(); }
++    }
+ 
+     /// toggle one OpenType feature tag (swsh, salt ...) in font-feature-settings
+     function featureOn(tag) {
+diff --git a/plugins/dockers/textproperties/qml/NovaTextOptionsBar.qml b/plugins/dockers/textproperties/qml/NovaTextOptionsBar.qml
+index 67be4ba..82fccef 100644
+--- a/plugins/dockers/textproperties/qml/NovaTextOptionsBar.qml
++++ b/plugins/dockers/textproperties/qml/NovaTextOptionsBar.qml
+@@ -56,6 +56,15 @@ Flow {
+         if (!props) return;
+         blockSignals = true;
+         let families = props.fontFamilies;
++        // Krita Nova: selected characters with no font of their own use the
++        // text's font - show that, not the default family (which showed as
++        // "Lucida Sans Typewriter" after the font of the text was changed)
++        const para = root.paragraphProps;
++        if (para && props !== para
++                && (families.length === 0 || props.fontFamiliesState === KoSvgTextPropertiesModel.PropertyUnset)
++                && para.fontFamilies.length > 0) {
++            families = para.fontFamilies;
++        }
+         if (families.length > 0) {
+             let name = fontFunctions.wwsFontFamilyName(families[0]);
+             if (name !== familyCmb.modelWrapper.resourceFilename) {
+@@ -81,6 +90,12 @@ Flow {
+         function onFontWidthChanged() { root.refreshFamilyAndStyle(); }
+         function onFontStyleChanged() { root.refreshFamilyAndStyle(); }
+     }
++    Connections {
++        // the text's font, which selected characters without their own show
++        target: root.paragraphProps;
++        ignoreUnknownSignals: true;
++        function onFontFamiliesChanged() { root.refreshFamilyAndStyle(); }
++    }
+ 
+     function anchorIs(anchor) {
+         return paragraphProps ? paragraphProps.textAnchor === anchor : false;
