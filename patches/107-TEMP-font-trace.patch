@@ -1,0 +1,186 @@
+Krita Nova 107 - TEMPORARY: font family tracing in the Log Viewer
+
+To find what puts the old font back when a new one is picked, every step a
+font family takes is written to the log as a warning starting with
+"[NovaFont]" (Settings > Dockers > Log Viewer):
+
+- which panel writes new families (Text Properties docker, Tool Options bar,
+  Character panel: QML console.warn);
+- which observer (the docker or panel that owns it) sends paragraph or
+  character properties to the canvas, and which ignores an update while it
+  is busy (TextPropertiesCanvasObserver);
+- what the canvas resource provider receives (KisCanvasResourceProvider),
+  and when the text tool reports the text's or the selection's properties
+  back (KisTextPropertiesManager).
+
+To be removed once the cause is fixed.
+
+diff --git a/libs/ui/KisTextPropertiesManager.cpp b/libs/ui/KisTextPropertiesManager.cpp
+index 3ac1f55..a776efa 100644
+--- a/libs/ui/KisTextPropertiesManager.cpp
++++ b/libs/ui/KisTextPropertiesManager.cpp
+@@ -1,3 +1,4 @@
++#include <QDebug>
+ /*
+  *  SPDX-FileCopyrightText: 2024 Wolthera van Hövell tot Westerflier <griffinvalley@gmail.com>
+  *
+@@ -105,6 +106,7 @@ void KisTextPropertiesManager::slotInterfaceSelectionChanged() {
+     textData.enabled = true;
+ 
+     d->lastSetTextData = textData;
++    qWarning() << "[NovaFont] the text tool reports the text's properties:";
+     d->provider->setTextPropertyData(textData);
+ 
+ }
+@@ -124,6 +126,7 @@ void KisTextPropertiesManager::slotCharacterInterfaceSelectionChanged()
+         charData.enabled = true;
+     }
+     d->lastSetCharacterData = charData;
++    qWarning() << "[NovaFont] the text tool reports the selection's properties:";
+     d->provider->setCharacterPropertyData(charData);
+ }
+ 
+diff --git a/libs/ui/kis_canvas_resource_provider.cpp b/libs/ui/kis_canvas_resource_provider.cpp
+index dc45aba..7b613c3 100644
+--- a/libs/ui/kis_canvas_resource_provider.cpp
++++ b/libs/ui/kis_canvas_resource_provider.cpp
+@@ -1,3 +1,4 @@
++#include <QDebug>
+ /*
+  *  SPDX-FileCopyrightText: 2006 Boudewijn Rempt <boud@valdyas.org>
+  *
+@@ -560,8 +561,20 @@ bool KisCanvasResourceProvider::disablePressure() const
+     return m_resourceManager->resource(KoCanvasResource::DisablePressure).toBool();
+ }
+ 
++
++// Krita Nova (patch 107, temporary): font family tracing for the Log Viewer
++static QString novaFamilies(const KoSvgTextPropertyData &d)
++{
++    const QVariant common = d.commonProperties.property(KoSvgTextProperties::FontFamiliesId);
++    const QVariant inherited = d.inheritedProperties.property(KoSvgTextProperties::FontFamiliesId);
++    return QString("families=[%1] inherited=[%2] span=%3 enabled=%4")
++            .arg(common.toStringList().join(", "), inherited.toStringList().join(", "))
++            .arg(d.spanSelection).arg(d.enabled);
++}
++
+ void KisCanvasResourceProvider::setTextPropertyData(KoSvgTextPropertyData data)
+ {
++    qWarning().noquote() << "[NovaFont] provider <- paragraph" << novaFamilies(data);
+     m_resourceManager->setResource(KoCanvasResource::SvgTextPropertyData, QVariant::fromValue(data));
+     Q_EMIT sigTextPropertiesChanged();
+ }
+@@ -573,6 +586,7 @@ KoSvgTextPropertyData KisCanvasResourceProvider::textPropertyData() const
+ 
+ void KisCanvasResourceProvider::setCharacterPropertyData(KoSvgTextPropertyData data)
+ {
++    qWarning().noquote() << "[NovaFont] provider <- character" << novaFamilies(data);
+     m_resourceManager->setResource(KoCanvasResource::SvgCharacterTextPropertyData, QVariant::fromValue(data));
+     Q_EMIT sigCharacterPropertiesChanged();
+ }
+diff --git a/plugins/dockers/textproperties/TextPropertiesCanvasObserver.cpp b/plugins/dockers/textproperties/TextPropertiesCanvasObserver.cpp
+index dc9de85..e502f0b 100644
+--- a/plugins/dockers/textproperties/TextPropertiesCanvasObserver.cpp
++++ b/plugins/dockers/textproperties/TextPropertiesCanvasObserver.cpp
+@@ -1,3 +1,5 @@
++#include <KoSvgTextPropertyData.h>
++#include <QDebug>
+ /*
+  *  SPDX-FileCopyrightText: 2025 Wolthera van Hövell tot Westerflier <griffinvalley@gmail.com>
+  *
+@@ -40,6 +42,23 @@ struct TextPropertiesCanvasObserver::Private {
+     bool hasFocus {true};
+ };
+ 
++
++// Krita Nova (patch 107, temporary): font family tracing for the Log Viewer
++static QString novaFamilies(const KoSvgTextPropertyData &d)
++{
++    const QVariant common = d.commonProperties.property(KoSvgTextProperties::FontFamiliesId);
++    const QVariant inherited = d.inheritedProperties.property(KoSvgTextProperties::FontFamiliesId);
++    return QString("families=[%1] inherited=[%2] span=%3 enabled=%4")
++            .arg(common.toStringList().join(", "), inherited.toStringList().join(", "))
++            .arg(d.spanSelection).arg(d.enabled);
++}
++
++static QString novaObserverName(const QObject *o)
++{
++    const QObject *p = o->parent();
++    return p ? QString("%1(%2)").arg(p->metaObject()->className(), p->objectName()) : QString("observer");
++}
++
+ TextPropertiesCanvasObserver::TextPropertiesCanvasObserver(QObject *parent)
+     : QObject(parent)
+     , d(new Private(this))
+@@ -156,6 +175,9 @@ void TextPropertiesCanvasObserver::slotCanvasTextPropertiesChanged()
+ {
+     KoSvgTextPropertyData data = d->provider->textPropertyData();
+     const bool shouldSet = d->hasFocus? !d->textToProviderCompressor.isActive(): true;
++    if (d->textModel->textData.get() != data && !shouldSet) {
++        qWarning().noquote() << "[NovaFont]" << novaObserverName(this) << "ignores paragraph update (busy)" << novaFamilies(data);
++    }
+     if (d->textModel->textData.get() != data && shouldSet) {
+         d->textModel->textData.set(data);
+         Q_EMIT textPropertiesChanged();
+@@ -166,6 +188,9 @@ void TextPropertiesCanvasObserver::slotCanvasCharacterPropertiesChanged()
+ {
+     KoSvgTextPropertyData data = d->provider->characterTextPropertyData();
+     const bool shouldSet = d->hasFocus? !d->characterToProviderCompressor.isActive(): true;
++    if (d->characterModel->textData.get() != data && !shouldSet) {
++        qWarning().noquote() << "[NovaFont]" << novaObserverName(this) << "ignores character update (busy)" << novaFamilies(data);
++    }
+     if (d->characterModel->textData.get() != data && shouldSet) {
+         d->characterModel->textData.set(data);
+         Q_EMIT characterPropertiesChanged();
+@@ -177,6 +202,7 @@ void TextPropertiesCanvasObserver::slotTextPropertiesChanged()
+     KoSvgTextPropertyData textData = d->textModel->textData.get();
+     debugFlake << Q_FUNC_INFO << textData;
+     if (d->provider && d->provider->textPropertyData() != textData) {
++        qWarning().noquote() << "[NovaFont]" << novaObserverName(this) << "sends paragraph" << novaFamilies(textData);
+         d->provider->setTextPropertyData(textData);
+     }
+ }
+@@ -186,6 +212,7 @@ void TextPropertiesCanvasObserver::slotCharacterPropertiesChanged()
+     KoSvgTextPropertyData characterData = d->characterModel->textData.get();
+     debugFlake << Q_FUNC_INFO << characterData;
+     if (d->provider && d->provider->characterTextPropertyData() != characterData) {
++        qWarning().noquote() << "[NovaFont]" << novaObserverName(this) << "sends character" << novaFamilies(characterData);
+         d->provider->setCharacterPropertyData(characterData);
+     }
+ }
+diff --git a/plugins/dockers/textproperties/qml/FontFamily.qml b/plugins/dockers/textproperties/qml/FontFamily.qml
+index 8cc3f54..bf79eb5 100644
+--- a/plugins/dockers/textproperties/qml/FontFamily.qml
++++ b/plugins/dockers/textproperties/qml/FontFamily.qml
+@@ -57,6 +57,7 @@ CollapsibleGroupProperty {
+             }
+             familyListView.model = fontFamilies;
+         } else {
++            console.warn("[NovaFont] Text Properties docker writes families", JSON.stringify(fontFamilies));
+             properties.fontFamilies = fontFamilies;
+         }
+     }
+diff --git a/plugins/dockers/textproperties/qml/NovaCharacterPanel.qml b/plugins/dockers/textproperties/qml/NovaCharacterPanel.qml
+index f352327..142e57e 100644
+--- a/plugins/dockers/textproperties/qml/NovaCharacterPanel.qml
++++ b/plugins/dockers/textproperties/qml/NovaCharacterPanel.qml
+@@ -124,6 +124,7 @@ Control {
+                     } else {
+                         families = [resourceName];
+                     }
++                    console.warn("[NovaFont] Character panel writes families", JSON.stringify(families));
+                     root.props.fontFamilies = families;
+                 }
+             }
+diff --git a/plugins/dockers/textproperties/qml/NovaTextOptionsBar.qml b/plugins/dockers/textproperties/qml/NovaTextOptionsBar.qml
+index 67be4ba..20aee1c 100644
+--- a/plugins/dockers/textproperties/qml/NovaTextOptionsBar.qml
++++ b/plugins/dockers/textproperties/qml/NovaTextOptionsBar.qml
+@@ -112,6 +112,7 @@ Flow {
+                 } else {
+                     families = [resourceName];
+                 }
++                console.warn("[NovaFont] Tool Options bar writes families", JSON.stringify(families));
+                 root.props.fontFamilies = families;
+             }
+         }
