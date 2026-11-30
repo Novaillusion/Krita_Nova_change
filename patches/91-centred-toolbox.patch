@@ -14,20 +14,75 @@ not stretch across empty space; it updates when the thickness, icon size or
 tools change. It can still be made shorter (then it wraps or scrolls), and
 docked it takes the dock area's size as before.
 
+The toolbox docker's title bar (the handle to drag it by) is a flat grip
+with a few dots instead of a raised box: its square frame drew a dark line
+along the edges of the rounded floating panel.
+
 diff --git a/libs/ui/toolbox/KoToolBoxDocker.cpp b/libs/ui/toolbox/KoToolBoxDocker.cpp
-index 0e1e9f5..22f9b49 100644
+index 0e1e9f5..4d2a1af 100644
 --- a/libs/ui/toolbox/KoToolBoxDocker.cpp
 +++ b/libs/ui/toolbox/KoToolBoxDocker.cpp
-@@ -17,6 +17,8 @@
+@@ -17,11 +17,44 @@
  #include <QAction>
  #include <QMenu>
  #include <QActionGroup>
++#include <QPainter>
 +#include <QEvent>
 +#include <QTimer>
  
  #include <klocalizedstring.h>
  #include <kconfiggroup.h>
-@@ -100,6 +102,8 @@ void KoToolBoxDocker::resizeEvent(QResizeEvent *event)
+ #include <ksharedconfig.h>
+ 
++namespace {
++/// Krita Nova (patch 91): the toolbox docker's title bar, the handle to drag
++/// it by: transparent (the docker's panel shows through) with a few dots
++class NovaToolBoxGrip : public QWidget
++{
++public:
++    explicit NovaToolBoxGrip(QWidget *parent) : QWidget(parent) {}
++
++protected:
++    void paintEvent(QPaintEvent *) override
++    {
++        QPainter p(this);
++        p.setRenderHint(QPainter::Antialiasing, true);
++        QColor dot = palette().color(QPalette::WindowText);
++        dot.setAlpha(90);
++        p.setPen(Qt::NoPen);
++        p.setBrush(dot);
++        // dots along the grip's long side, in its middle
++        const bool vertical = height() >= width();
++        const QPointF c = QRectF(rect()).center();
++        const qreal step = 4.0;
++        for (int i = -2; i <= 2; ++i) {
++            const QPointF at = vertical ? QPointF(c.x(), c.y() + i * step)
++                                        : QPointF(c.x() + i * step, c.y());
++            p.drawEllipse(at, 1.0, 1.0);
++        }
++    }
++};
++}
++
+ KoToolBoxDocker::KoToolBoxDocker(KoToolBox *toolBox)
+     : QDockWidget(i18n("Toolbox"))
+     , m_toolBox(toolBox)
+@@ -29,10 +62,10 @@ KoToolBoxDocker::KoToolBoxDocker(KoToolBox *toolBox)
+ {
+     setWidget(m_scrollArea);
+ 
+-    QLabel *w = new QLabel(" ", this);
+-    w->setFrameShape(QFrame::StyledPanel);
+-    w->setFrameShadow(QFrame::Raised);
+-    w->setFrameStyle(QFrame::Panel | QFrame::Raised);
++    // Krita Nova (patch 91): a flat grip with a column (or row) of dots, no
++    // raised box: its square frame drew a dark line along the edges of the
++    // rounded floating panel
++    QWidget *w = new NovaToolBoxGrip(this);
+     QFont font = qApp->font();
+     // Font size may be in pixels (on Android) or points (everywhere else.)
+     qreal ratio = 0.9;
+@@ -100,6 +133,8 @@ void KoToolBoxDocker::resizeEvent(QResizeEvent *event)
      if (m_orientation == Auto) {
          setToolBoxOrientation(width() > height() ? Qt::Horizontal : Qt::Vertical);
      }
@@ -36,7 +91,7 @@ index 0e1e9f5..22f9b49 100644
  }
  
  void KoToolBoxDocker::updateToolBoxOrientation(Qt::DockWidgetArea area)
-@@ -173,6 +177,41 @@ void KoToolBoxDocker::setToolBoxOrientation(Qt::Orientation orientation)
+@@ -173,6 +208,41 @@ void KoToolBoxDocker::setToolBoxOrientation(Qt::Orientation orientation)
  void KoToolBoxDocker::updateFloating(bool v)
  {
      m_toolBox->setFloating(v);
