@@ -11,8 +11,8 @@ the edge (Tool Options' scroll area) are also clipped to rounded bottom
 corners (NovaRoundClipFilter): the corners that are corners of the
 window, so also the right ones of the toolbox, whose title bar runs down
 its left side. QML dockers (Text Properties ...), which a
-widget mask does not clip, are instead cleared to transparent while
-floating and blended over the rounded panel (KisQQuickWidget).
+widget mask does not clip, sit in a plain container 3 px in from the sides
+and bottom, so the panel's rounded corners stay clear.
 
 Docker title bars (KoDockWidgetTitleBar) have more room: 8 px before the
 title, 6 px after the buttons, 3 px above and below (was 2, 0, 2, 0), and
@@ -23,10 +23,10 @@ The tool options docker keeps 10 px between the options and its sides
 (KoToolDocker, was 4 px).
 
 diff --git a/libs/ui/KisMainWindow.cpp b/libs/ui/KisMainWindow.cpp
-index 5d53187..3ad4b3c 100644
+index 5d53187..341ad13 100644
 --- a/libs/ui/KisMainWindow.cpp
 +++ b/libs/ui/KisMainWindow.cpp
-@@ -396,6 +396,121 @@ public:
+@@ -396,6 +396,115 @@ public:
      }
  };
  
@@ -94,12 +94,6 @@ index 5d53187..3ad4b3c 100644
 +    // docking it then sends no topLevelChanged())
 +    QDockWidget *dock = qobject_cast<QDockWidget *>(w->parentWidget());
 +    const bool floating = dock && dock->isFloating() && dock->isWindow() && dock->isVisible();
-+    // a QML docker (QQuickWidget) is composited as a texture, which a widget
-+    // mask does not clip: KisQQuickWidget reads this property and then clears
-+    // to transparent and is blended over the rounded panel instead
-+    if (w->property("novaRoundedWindow").toBool() != floating) {
-+        w->setProperty("novaRoundedWindow", floating);
-+    }
 +    if (!floating) {
 +        if (!w->mask().isEmpty()) w->clearMask();
 +        return;
@@ -148,7 +142,7 @@ index 5d53187..3ad4b3c 100644
  #ifdef Q_OS_ANDROID
  namespace {
  
-@@ -1180,56 +1295,6 @@ public:
+@@ -1180,56 +1289,6 @@ public:
      std::function<bool()> placeDocked;
  };
  
@@ -205,7 +199,7 @@ index 5d53187..3ad4b3c 100644
  /**
   * Closes the "more" popup on any press outside it. Qt closes popups on mouse
   * presses only; on the canvas (which takes touch and tablet events itself)
-@@ -4617,10 +4682,31 @@ QDockWidget* KisMainWindow::createDockWidget(KoDockFactoryBase* factory)
+@@ -4617,10 +4676,44 @@ QDockWidget* KisMainWindow::createDockWidget(KoDockFactoryBase* factory)
              return 0;
          }
  
@@ -219,7 +213,20 @@ index 5d53187..3ad4b3c 100644
 +        // contents (docked or not) - 6 px at the sides and bottom, 5 px under
 +        // the title bar - so nothing touches the edges or the title
 +        if (QWidget *contents = dockWidget->widget()) {
-+            contents->setContentsMargins(contents->contentsMargins() + QMargins(6, 5, 6, 6));
++            if (contents->inherits("QQuickWidget")) {
++                // a QML docker (Text Properties ...) draws its scene to its
++                // edges whatever its margins, and a widget mask does not clip
++                // it: inset it a little in a plain container, so the rounded
++                // panel's corners stay clear (its QML keeps its own margins)
++                QWidget *container = new QWidget(dockWidget);
++                QVBoxLayout *containerLayout = new QVBoxLayout(container);
++                containerLayout->setContentsMargins(3, 0, 3, 3);
++                containerLayout->setSpacing(0);
++                containerLayout->addWidget(contents);
++                dockWidget->setWidget(container);
++            } else {
++                contents->setContentsMargins(contents->contentsMargins() + QMargins(6, 5, 6, 6));
++            }
 +        }
 +        // while undocked, contents that paint their own square background
 +        // to the edge (Tool Options' scroll area) are also clipped to the
@@ -271,64 +278,14 @@ index b0e5302..31d0d08 100644
      d->housekeeperMainLayout =
          new QBoxLayout(QBoxLayout::TopToBottom, d->housekeeperWidget);
 diff --git a/qmlmodules/widgets/KisQQuickWidget.cpp b/qmlmodules/widgets/KisQQuickWidget.cpp
-index 96c82c9..f1bbec8 100644
+index 96c82c9..4a829ae 100644
 --- a/qmlmodules/widgets/KisQQuickWidget.cpp
 +++ b/qmlmodules/widgets/KisQQuickWidget.cpp
-@@ -6,6 +6,7 @@
- #include "KisQQuickWidget.h"
- 
- 
-+#include <QEvent>
- #include <QQmlEngine>
- #include <QQmlContext>
- #include <QQuickStyle>
-@@ -116,7 +117,31 @@ void KisQQuickWidget::connectMinimumWidthToRootObject()
- 
- void KisQQuickWidget::updatePaletteFromConfig()
- {
--    setClearColor(palette().window().color());
-+    applyNovaClearColor();
-+}
-+
-+void KisQQuickWidget::applyNovaClearColor()
-+{
-+    // Krita Nova (patch 87): in a floating docker the main window rounds the
-+    // bottom corners with a widget mask, which does not clip a QQuickWidget
-+    // (it is composited as a texture). Then the scene is cleared to
-+    // transparent and blended over the docker's rounded panel instead, so
-+    // the corners outside the panel stay see-through.
-+    const bool rounded = property("novaRoundedWindow").toBool();
-+    if (testAttribute(Qt::WA_AlwaysStackOnTop) != rounded) {
-+        setAttribute(Qt::WA_AlwaysStackOnTop, rounded);
-+    }
-+    setClearColor(rounded ? QColor(Qt::transparent) : palette().window().color());
-+    update();
-+}
-+
-+bool KisQQuickWidget::event(QEvent *event)
-+{
-+    if (event->type() == QEvent::DynamicPropertyChange
-+            && static_cast<QDynamicPropertyChangeEvent *>(event)->propertyName() == "novaRoundedWindow") {
-+        applyNovaClearColor();
-+    }
-+    return QQuickWidget::event(event);
+@@ -119,6 +119,7 @@ void KisQQuickWidget::updatePaletteFromConfig()
+     setClearColor(palette().window().color());
  }
  
++
  void KisQQuickWidget::setMinimumHeightFromRoot()
-diff --git a/qmlmodules/widgets/KisQQuickWidget.h b/qmlmodules/widgets/KisQQuickWidget.h
-index 23273d7..9aad1d3 100644
---- a/qmlmodules/widgets/KisQQuickWidget.h
-+++ b/qmlmodules/widgets/KisQQuickWidget.h
-@@ -39,6 +39,12 @@ public:
-      * but then for width.
-      */
-     void connectMinimumWidthToRootObject();
-+protected:
-+    bool event(QEvent *event) override;
-+private:
-+    /// Krita Nova (patch 87): the clear colour - the window background, or
-+    /// transparent while the widget fills a rounded floating docker
-+    void applyNovaClearColor();
- private Q_SLOTS:
-     void updatePaletteFromConfig();
- 
+ {
+     if (rootObject()) {
