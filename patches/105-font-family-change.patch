@@ -84,7 +84,7 @@ index 729ae04..8cc3f54 100644
  
  
 diff --git a/plugins/dockers/textproperties/qml/NovaCharacterPanel.qml b/plugins/dockers/textproperties/qml/NovaCharacterPanel.qml
-index f352327..e1af0e2 100644
+index f352327..df6985c 100644
 --- a/plugins/dockers/textproperties/qml/NovaCharacterPanel.qml
 +++ b/plugins/dockers/textproperties/qml/NovaCharacterPanel.qml
 @@ -55,6 +55,15 @@ Control {
@@ -116,6 +116,183 @@ index f352327..e1af0e2 100644
  
      /// toggle one OpenType feature tag (swsh, salt ...) in font-feature-settings
      function featureOn(tag) {
+@@ -104,17 +119,18 @@ Control {
+ 
+         ColumnLayout {
+             width: scroll.availableWidth;
+-            spacing: 4;
++            // Krita Nova: room between the rows
++            spacing: 8;
+             enabled: root.props ? root.props.enabled : false;
+ 
+-            Item { height: 2; }
++            Item { height: 4; }
+ 
+             // ---- font family and style
+             FontResourceDropdown {
+                 id: familyCmb;
+                 Layout.fillWidth: true;
+-                Layout.leftMargin: 4;
+-                Layout.rightMargin: 4;
++                Layout.leftMargin: 8;
++                Layout.rightMargin: 8;
+                 locales: canvasObserver.locales;
+                 onActivated: {
+                     if (root.blockSignals) return;
+@@ -133,8 +149,8 @@ Control {
+                 model: stylesModel;
+                 textRole: "display";
+                 Layout.fillWidth: true;
+-                Layout.leftMargin: 4;
+-                Layout.rightMargin: 4;
++                Layout.leftMargin: 8;
++                Layout.rightMargin: 8;
+                 onActivated: {
+                     if (root.blockSignals) return;
+                     // read everything first: each change makes the model update
+@@ -156,14 +172,15 @@ Control {
+             // ---- size | leading,  kerning | tracking,  baseline shift | color
+             GridLayout {
+                 columns: 2;
+-                columnSpacing: 6;
+-                rowSpacing: 4;
++                columnSpacing: 12;
++                rowSpacing: 8;
+                 Layout.fillWidth: true;
+-                Layout.leftMargin: 4;
+-                Layout.rightMargin: 4;
++                Layout.leftMargin: 8;
++                Layout.rightMargin: 8;
+ 
+                 NovaLengthField {
+                     Layout.fillWidth: true;
++                    Layout.preferredHeight: 26;
+                     symbol: "tT";
+                     toolTipText: i18nc("@info:tooltip", "Font size");
+                     textProperties: root.props;
+@@ -175,13 +192,15 @@ Control {
+ 
+                 NovaLeadingField {
+                     Layout.fillWidth: true;
++                    Layout.preferredHeight: 26;
+                     textProperties: root.props;
+                     dpi: root.dpi;
+                 }
+ 
+                 RowLayout {
+                     Layout.fillWidth: true;
+-                    spacing: 2;
++                    Layout.preferredHeight: 26;
++                    spacing: 6;
+                     Label {
+                         text: "V/A";
+                         font.bold: true;
+@@ -216,6 +235,7 @@ Control {
+ 
+                 NovaLengthField {
+                     Layout.fillWidth: true;
++                    Layout.preferredHeight: 26;
+                     symbol: "VA";
+                     toolTipText: i18nc("@info:tooltip", "Tracking (letter spacing)");
+                     textProperties: root.props;
+@@ -230,6 +250,7 @@ Control {
+ 
+                 NovaLengthField {
+                     Layout.fillWidth: true;
++                    Layout.preferredHeight: 26;
+                     symbol: "Aª";
+                     toolTipText: i18nc("@info:tooltip", "Baseline shift");
+                     textProperties: root.props;
+@@ -245,14 +266,20 @@ Control {
+ 
+                 RowLayout {
+                     Layout.fillWidth: true;
+-                    spacing: 4;
++                    Layout.preferredHeight: 26;
++                    spacing: 6;
++                    // the same 24 px symbol column as the other fields
+                     Label {
+-                        text: i18nc("Character panel", "Color");
++                        text: "A";
++                        font.bold: true;
++                        font.underline: true;
++                        horizontalAlignment: Text.AlignHCenter;
++                        Layout.preferredWidth: 24;
+                     }
+                     Rectangle {
+                         id: colorSwatch;
+                         Layout.fillWidth: true;
+-                        Layout.preferredHeight: 22;
++                        Layout.fillHeight: true;
+                         radius: 3;
+                         color: root.panel ? root.panel.textColor : "black";
+                         border.color: palette.mid;
+@@ -274,9 +301,9 @@ Control {
+             // ---- faux bold, faux italic, all caps, small caps, super, sub, underline, strikethrough
+             RowLayout {
+                 Layout.fillWidth: true;
+-                Layout.leftMargin: 4;
+-                Layout.rightMargin: 4;
+-                spacing: 1;
++                Layout.leftMargin: 8;
++                Layout.rightMargin: 8;
++                spacing: 4;
+ 
+                 NovaToggle {
+                     text: "T";
+@@ -341,9 +368,9 @@ Control {
+             // ---- OpenType: ligatures, discretionary, historical, swash, stylistic, titling, ordinals, fractions
+             RowLayout {
+                 Layout.fillWidth: true;
+-                Layout.leftMargin: 4;
+-                Layout.rightMargin: 4;
+-                spacing: 1;
++                Layout.leftMargin: 8;
++                Layout.rightMargin: 8;
++                spacing: 4;
+ 
+                 NovaToggle {
+                     text: "fi";
+@@ -403,13 +430,15 @@ Control {
+             Kis.ToolSeparatorBase {
+                 orientation: Qt.Horizontal;
+                 Layout.fillWidth: true;
++                Layout.leftMargin: 8;
++                Layout.rightMargin: 8;
+             }
+ 
+             // ---- everything else: the Text Properties docker
+             Button {
+                 Layout.fillWidth: true;
+-                Layout.leftMargin: 4;
+-                Layout.rightMargin: 4;
++                Layout.leftMargin: 8;
++                Layout.rightMargin: 8;
+                 text: i18nc("@action:button", "More Text Options...");
+                 ToolTip.text: i18nc("@info:tooltip", "All of Krita's text options: writing mode, OpenType features, baselines, line breaking, language...");
+                 ToolTip.visible: hovered;
+diff --git a/plugins/dockers/textproperties/qml/NovaLeadingField.qml b/plugins/dockers/textproperties/qml/NovaLeadingField.qml
+index 6811aa2..795821a 100644
+--- a/plugins/dockers/textproperties/qml/NovaLeadingField.qml
++++ b/plugins/dockers/textproperties/qml/NovaLeadingField.qml
+@@ -15,7 +15,7 @@ import org.krita.components 1.0 as Kis
+  */
+ RowLayout {
+     id: field;
+-    spacing: 2;
++    spacing: 6;
+ 
+     property KoSvgTextPropertiesModel textProperties;
+     property double dpi: 72.0;
+@@ -97,6 +97,8 @@ RowLayout {
+     Kis.DoubleSliderSpinBox {
+         id: spin;
+         Layout.fillWidth: true;
++        // Krita Nova: as tall as the row, like the other length fields
++        Layout.fillHeight: true;
+         Layout.minimumWidth: 48;
+         enabled: !autoBtn.checked;
+         dFrom: 0;
 diff --git a/plugins/dockers/textproperties/qml/NovaTextOptionsBar.qml b/plugins/dockers/textproperties/qml/NovaTextOptionsBar.qml
 index 67be4ba..82fccef 100644
 --- a/plugins/dockers/textproperties/qml/NovaTextOptionsBar.qml
