@@ -120,11 +120,229 @@ index ebb28f0..53b48a8 100644
  }
  
  TextPropertiesPlugin::~TextPropertiesPlugin()
+diff --git a/plugins/dockers/textproperties/qml/NovaCharacterPanel.qml b/plugins/dockers/textproperties/qml/NovaCharacterPanel.qml
+index df6985c..acb0fcc 100644
+--- a/plugins/dockers/textproperties/qml/NovaCharacterPanel.qml
++++ b/plugins/dockers/textproperties/qml/NovaCharacterPanel.qml
+@@ -111,6 +111,15 @@ Control {
+         props.fontFeatureSettings = features;
+     }
+ 
++    // Krita Nova: width the rows get inside the 8 px side margins
++    readonly property real rowWidth: scroll.availableWidth - 16;
++    // below this the two field columns become one
++    readonly property bool narrow: rowWidth < 384;
++    // how many 32 px glyph buttons (4 px apart) fit on one row, at most "count"
++    function toggleColumns(count) {
++        return Math.max(1, Math.min(count, Math.floor((rowWidth + 4) / 36)));
++    }
++
+     ScrollView {
+         id: scroll;
+         anchors.fill: parent;
+@@ -171,7 +180,7 @@ Control {
+ 
+             // ---- size | leading,  kerning | tracking,  baseline shift | color
+             GridLayout {
+-                columns: 2;
++                columns: root.narrow ? 1 : 2;
+                 columnSpacing: 12;
+                 rowSpacing: 8;
+                 Layout.fillWidth: true;
+@@ -299,11 +308,14 @@ Control {
+             }
+ 
+             // ---- faux bold, faux italic, all caps, small caps, super, sub, underline, strikethrough
+-            RowLayout {
++            // Krita Nova: the buttons wrap onto more rows when the docker is narrow
++            GridLayout {
+                 Layout.fillWidth: true;
+                 Layout.leftMargin: 8;
+                 Layout.rightMargin: 8;
+-                spacing: 4;
++                columnSpacing: 4;
++                rowSpacing: 4;
++                columns: root.toggleColumns(8);
+ 
+                 NovaToggle {
+                     text: "T";
+@@ -366,11 +378,14 @@ Control {
+             }
+ 
+             // ---- OpenType: ligatures, discretionary, historical, swash, stylistic, titling, ordinals, fractions
+-            RowLayout {
++            // Krita Nova: the buttons wrap onto more rows when the docker is narrow
++            GridLayout {
+                 Layout.fillWidth: true;
+                 Layout.leftMargin: 8;
+                 Layout.rightMargin: 8;
+-                spacing: 4;
++                columnSpacing: 4;
++                rowSpacing: 4;
++                columns: root.toggleColumns(8);
+ 
+                 NovaToggle {
+                     text: "fi";
+diff --git a/plugins/dockers/textproperties/qml/NovaParagraphPanel.qml b/plugins/dockers/textproperties/qml/NovaParagraphPanel.qml
+index bead795..a44689e 100644
+--- a/plugins/dockers/textproperties/qml/NovaParagraphPanel.qml
++++ b/plugins/dockers/textproperties/qml/NovaParagraphPanel.qml
+@@ -100,6 +100,15 @@ Control {
+ 
+     property int alignment: currentAlignment();
+ 
++    // Krita Nova: width the rows get inside the 8 px side margins
++    readonly property real rowWidth: scroll.availableWidth - 16;
++    // below this the two field columns become one
++    readonly property bool narrow: rowWidth < 384;
++    // how many 32 px glyph buttons (4 px apart) fit on one row, at most "count"
++    function toggleColumns(count) {
++        return Math.max(1, Math.min(count, Math.floor((rowWidth + 4) / 36)));
++    }
++
+     ScrollView {
+         id: scroll;
+         anchors.fill: parent;
+@@ -108,17 +117,21 @@ Control {
+ 
+         ColumnLayout {
+             width: scroll.availableWidth;
+-            spacing: 4;
++            // Krita Nova: room between the rows
++            spacing: 8;
+             enabled: root.props ? root.props.enabled : false;
+ 
+-            Item { height: 2; }
++            Item { height: 4; }
+ 
+             // ---- alignment and justification
+-            RowLayout {
++            // Krita Nova: the buttons wrap onto more rows when the docker is narrow
++            GridLayout {
+                 Layout.fillWidth: true;
+-                Layout.leftMargin: 4;
+-                Layout.rightMargin: 4;
+-                spacing: 1;
++                Layout.leftMargin: 8;
++                Layout.rightMargin: 8;
++                columnSpacing: 4;
++                rowSpacing: 4;
++                columns: root.toggleColumns(7);
+ 
+                 NovaToggle {
+                     icon.source: "qrc:///16_light_format-justify-left.svg";
+@@ -182,12 +195,17 @@ Control {
+             // ---- direction
+             RowLayout {
+                 Layout.fillWidth: true;
+-                Layout.leftMargin: 4;
+-                Layout.rightMargin: 4;
+-                spacing: 1;
++                Layout.leftMargin: 8;
++                Layout.rightMargin: 8;
++                id: directionRow;
++                spacing: 4;
++                // the same cell width as the alignment buttons above
++                readonly property real cell: (root.rowWidth - 4 * (root.toggleColumns(7) - 1)) / root.toggleColumns(7);
+ 
+                 NovaToggle {
+                     icon.source: "qrc:///16_light_format-text-direction-ltr.svg";
++                    Layout.fillWidth: false;
++                    Layout.preferredWidth: directionRow.cell;
+                     icon.color: palette.text;
+                     tip: i18nc("@info:tooltip", "Left to right");
+                     active: root.props ? root.props.direction === KoSvgText.DirectionLeftToRight : false;
+@@ -195,6 +213,8 @@ Control {
+                 }
+                 NovaToggle {
+                     icon.source: "qrc:///16_light_format-text-direction-rtl.svg";
++                    Layout.fillWidth: false;
++                    Layout.preferredWidth: directionRow.cell;
+                     icon.color: palette.text;
+                     tip: i18nc("@info:tooltip", "Right to left");
+                     active: root.props ? root.props.direction === KoSvgText.DirectionRightToLeft : false;
+@@ -207,15 +227,16 @@ Control {
+ 
+             // ---- indent
+             GridLayout {
+-                columns: 2;
+-                columnSpacing: 6;
+-                rowSpacing: 4;
++                columns: root.narrow ? 1 : 2;
++                columnSpacing: 12;
++                rowSpacing: 8;
+                 Layout.fillWidth: true;
+-                Layout.leftMargin: 4;
+-                Layout.rightMargin: 4;
++                Layout.leftMargin: 8;
++                Layout.rightMargin: 8;
+ 
+                 NovaLengthField {
+                     Layout.fillWidth: true;
++                    Layout.preferredHeight: 26;
+                     symbol: "¶→";
+                     toolTipText: i18nc("@info:tooltip", "Indent first line");
+                     textProperties: root.props;
+@@ -241,7 +262,7 @@ Control {
+             }
+ 
+             CheckBox {
+-                Layout.leftMargin: 4;
++                Layout.leftMargin: 8;
+                 text: i18nc("@option:check", "Roman hanging punctuation");
+                 checked: root.props ? (root.props.hangingPunctuationFirst || root.props.hangingPunctuationLast) : false;
+                 ToolTip.text: i18nc("@info:tooltip", "Let opening and closing punctuation hang outside the text box");
+@@ -259,12 +280,14 @@ Control {
+             Kis.ToolSeparatorBase {
+                 orientation: Qt.Horizontal;
+                 Layout.fillWidth: true;
++                Layout.leftMargin: 8;
++                Layout.rightMargin: 8;
+             }
+ 
+             Button {
+                 Layout.fillWidth: true;
+-                Layout.leftMargin: 4;
+-                Layout.rightMargin: 4;
++                Layout.leftMargin: 8;
++                Layout.rightMargin: 8;
+                 text: i18nc("@action:button", "More Text Options...");
+                 ToolTip.text: i18nc("@info:tooltip", "All of Krita's text options: writing mode, white space, line and word breaking, tab size...");
+                 ToolTip.visible: hovered;
 diff --git a/plugins/dockers/textproperties/qml/NovaTextOptionsBar.qml b/plugins/dockers/textproperties/qml/NovaTextOptionsBar.qml
-index 82fccef..97f28be 100644
+index 82fccef..8be6e4b 100644
 --- a/plugins/dockers/textproperties/qml/NovaTextOptionsBar.qml
 +++ b/plugins/dockers/textproperties/qml/NovaTextOptionsBar.qml
-@@ -256,14 +256,14 @@ Flow {
+@@ -191,6 +191,7 @@ Flow {
+             anchors.verticalCenter: parent.verticalCenter;
+             spacing: 2;
+             NovaToggle {
++                Layout.preferredWidth: implicitWidth; // keep the bar's own sizes
+                 width: root.rowHeight;
+                 height: root.rowHeight;
+                 icon.source: "qrc:///16_light_format-justify-left.svg";
+@@ -200,6 +201,7 @@ Flow {
+                 onActivated: root.setAnchor(KoSvgText.AnchorStart, KoSvgText.AlignStart);
+             }
+             NovaToggle {
++                Layout.preferredWidth: implicitWidth; // keep the bar's own sizes
+                 width: root.rowHeight;
+                 height: root.rowHeight;
+                 icon.source: "qrc:///16_light_format-justify-center.svg";
+@@ -209,6 +211,7 @@ Flow {
+                 onActivated: root.setAnchor(KoSvgText.AnchorMiddle, KoSvgText.AlignCenter);
+             }
+             NovaToggle {
++                Layout.preferredWidth: implicitWidth; // keep the bar's own sizes
+                 width: root.rowHeight;
+                 height: root.rowHeight;
+                 icon.source: "qrc:///16_light_format-justify-right.svg";
+@@ -252,18 +255,20 @@ Flow {
+             anchors.verticalCenter: parent.verticalCenter;
+             spacing: 2;
+             NovaToggle {
++                Layout.preferredWidth: implicitWidth; // keep the bar's own sizes
+                 width: root.rowHeight;
                  height: root.rowHeight;
                  text: "A";
                  tip: i18nc("@info:tooltip", "Show the Character panel");
@@ -132,6 +350,7 @@ index 82fccef..97f28be 100644
 +                onActivated: if (root.panel) root.panel.showTab(0);
              }
              NovaToggle {
++                Layout.preferredWidth: implicitWidth; // keep the bar's own sizes
                  width: root.rowHeight;
                  height: root.rowHeight;
                  text: "¶";
@@ -221,6 +440,19 @@ index 0000000..8ce8c45
 +        }
 +    }
 +}
+diff --git a/plugins/dockers/textproperties/qml/NovaToggle.qml b/plugins/dockers/textproperties/qml/NovaToggle.qml
+index 41bb7ae..7b600bf 100644
+--- a/plugins/dockers/textproperties/qml/NovaToggle.qml
++++ b/plugins/dockers/textproperties/qml/NovaToggle.qml
+@@ -25,6 +25,8 @@ ToolButton {
+     checked: active;
+     Layout.fillWidth: true;
+     Layout.minimumWidth: 24;
++    // Krita Nova: one width for every button, so a row shares its space evenly
++    Layout.preferredWidth: 32;
+     Layout.preferredHeight: 26;
+     font.italic: italicGlyph;
+     font.underline: underlineGlyph;
 diff --git a/plugins/dockers/textproperties/textproperties.qrc b/plugins/dockers/textproperties/textproperties.qrc
 index 1973fe6..69acb98 100644
 --- a/plugins/dockers/textproperties/textproperties.qrc
