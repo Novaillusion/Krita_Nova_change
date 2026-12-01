@@ -1211,10 +1211,10 @@ index acb0fcc..fba1607 100644
                      active: root.props ? root.props.fontVariantNumeric.fractions === KoSvgText.NumericFractionsDiagonal : false;
 diff --git a/plugins/dockers/textproperties/qml/NovaFontPicker.qml b/plugins/dockers/textproperties/qml/NovaFontPicker.qml
 new file mode 100644
-index 0000000..415f095
+index 0000000..791cc6f
 --- /dev/null
 +++ b/plugins/dockers/textproperties/qml/NovaFontPicker.qml
-@@ -0,0 +1,589 @@
+@@ -0,0 +1,606 @@
 +/*
 + *  SPDX-FileCopyrightText: 2026 Krita Nova
 + *
@@ -1313,6 +1313,14 @@ index 0000000..415f095
 +        }
 +        listView.currentIndex = -1;
 +        popup.open();
++        // inside a docker the list is a window of its own (PopupWidget), which
++        // takes the size only when it changes after the window exists: set it
++        // again now, through 0, or it keeps its content's implicit size (a line)
++        const h = picker.popupHeight();
++        popup.width = 0;
++        popup.width = w;
++        popup.height = 0;
++        popup.height = h;
 +        searchField.text = fontModel.searchText;
 +        searchField.cursorPosition = searchField.text.length;
 +        // once the list's window shows (a window of its own inside dockers)
@@ -1320,6 +1328,12 @@ index 0000000..415f095
 +        listView.currentIndex = fontModel.filtering ? (fontModel.count > 0 ? 0 : -1)
 +                                                    : fontModel.rowOf(picker.currentFamily);
 +        if (listView.currentIndex >= 0) listView.positionViewAtIndex(listView.currentIndex, ListView.Center);
++    }
++
++    /// The list's height: up to 480 px, at least 300, inside the window.
++    function popupHeight() {
++        const win = picker.Window.height > 0 ? picker.Window.height : 480;
++        return Math.min(480, Math.max(300, win - 80));
 +    }
 +
 +    /// Return in the field: a whole family name applies, anything else searches.
@@ -1415,13 +1429,16 @@ index 0000000..415f095
 +        y: picker.height + 2;
 +        x: 0;
 +        width: 320;
-+        height: Math.min(480, Math.max(300, (picker.Window.height > 0 ? picker.Window.height : 480) - 80));
++        height: picker.popupHeight();
 +        padding: 0;
 +        palette: picker.palette;
 +        closePolicy: Popup.CloseOnEscape | Popup.CloseOnPressOutsideParent;
 +
 +        contentItem: Rectangle {
 +            id: popupBox;
++            // the size the popup window falls back to
++            implicitWidth: 320;
++            implicitHeight: picker.popupHeight();
 +            color: picker.palette.window;
 +            border.color: Qt.darker(picker.palette.window, 1.4);
 +            border.width: 1;
