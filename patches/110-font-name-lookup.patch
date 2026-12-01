@@ -1,0 +1,40 @@
+Krita Nova 110 - text uses the font you pick (font name lookup fixed)
+
+On Windows every font family - Arial, Agency FB, Bahnschrift, the default
+sans-serif - was drawn with one font, Lucida Sans Typewriter (LTYPE.TTF),
+and the font boxes showed that name. The font log (patch 107) showed
+fontconfig found the fonts (599, Arial at C:\WINDOWS\fonts\arial.ttf) and
+even ranked arial.ttf right behind LTYPE.TTF, but Krita's own font index
+(KoFFWWSConverter) suggested LTYPE.TTF for every family, and its suggestion
+comes first.
+
+The index's exact name test used QString::compare() as a bool:
+compare() returns 0 for equal names, so the test was true for every family
+whose name was *different* from the requested one, and the search stopped
+at the first family in the index. It now tests compare() == 0. The same
+search gives the font boxes their display name (wwsNameByFamilyName), which
+is why they said "Lucida Sans Typewriter" too.
+
+This is an upstream Krita bug (libs/flake/text/KoFFWWSConverter.cpp,
+searchNodes); it shows wherever the first family in the index has names
+in the font file that the exact test reaches before the partial one.
+
+diff --git a/libs/flake/text/KoFFWWSConverter.cpp b/libs/flake/text/KoFFWWSConverter.cpp
+index f95997a..b0cd9d3 100644
+--- a/libs/flake/text/KoFFWWSConverter.cpp
++++ b/libs/flake/text/KoFFWWSConverter.cpp
+@@ -1050,8 +1050,12 @@ KisForest<FontFamilyNode>::composition_iterator searchNodes (KisForest<FontFamil
+             localizedFontFamilies.begin(),
+             localizedFontFamilies.end(),
+             [&](const QString &localizedFamily) {
+-                return localizedFamily.compare(family, Qt::CaseInsensitive)
+-                || (!familySimplified.isEmpty() && localizedFamily.compare(familySimplified, Qt::CaseInsensitive));
++                // Krita Nova (patch 110): compare() returns 0 for equal names; used
++                // as a bool it matched every family whose name was *different*, so
++                // any requested family resolved to the first family in the index
++                // ("Lucida Sans Typewriter" on Windows)
++                return localizedFamily.compare(family, Qt::CaseInsensitive) == 0
++                || (!familySimplified.isEmpty() && localizedFamily.compare(familySimplified, Qt::CaseInsensitive) == 0);
+             });
+ 
+         return matchingLocalizedFamilyIt != localizedFontFamilies.end();
