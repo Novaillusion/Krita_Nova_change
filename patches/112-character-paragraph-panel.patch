@@ -19,6 +19,53 @@ SvgTextTool looks up the new docker to give the options bar its panel and
 or Paragraph docker no longer find them; the new panel opens from the
 options bar.
 
+diff --git a/libs/ui/widgets/KisDockerHud.cpp b/libs/ui/widgets/KisDockerHud.cpp
+index f0ce82e..c6bf92f 100644
+--- a/libs/ui/widgets/KisDockerHud.cpp
++++ b/libs/ui/widgets/KisDockerHud.cpp
+@@ -207,7 +207,7 @@ void KisDockerHud::showDockerConfig()
+     QList<QVariant> dockerIds;
+     Q_FOREACH(QDockWidget* docker, dockers) {
+         if (!currentDockerIds.contains(docker->objectName())) {
+-            dockerNames.append(docker->windowTitle());
++            dockerNames.append(docker->windowTitle().replace(QLatin1String("&&"), QLatin1String("&"))); // Krita Nova: "&&" is an escaped "&"
+             dockerIds.append(docker->objectName());
+         }
+     }
+@@ -244,7 +244,7 @@ void KisDockerHud::readDockerList()
+     Q_FOREACH(QString objName, dockerList) {
+         QDockWidget *docker = mainWindow->findChild<QDockWidget*>(objName);
+         if (docker != nullptr) {
+-            m_d->dockerComboBox->addItem(docker->windowTitle(), docker->objectName());
++            m_d->dockerComboBox->addItem(docker->windowTitle().replace(QLatin1String("&&"), QLatin1String("&")), docker->objectName());
+         }
+     }
+ }
+diff --git a/libs/widgets/KoDockWidgetTitleBar.cpp b/libs/widgets/KoDockWidgetTitleBar.cpp
+index ad9e042..a7046bd 100644
+--- a/libs/widgets/KoDockWidgetTitleBar.cpp
++++ b/libs/widgets/KoDockWidgetTitleBar.cpp
+@@ -65,7 +65,10 @@ KoDockWidgetTitleBar::KoDockWidgetTitleBar(QDockWidget* dockWidget)
+ 
+     d->titleLabel = new KSqueezedTextLabel(this);
+     d->titleLabel->setTextElideMode(Qt::ElideRight);
+-    d->titleLabel->setText(dockWidget->windowTitle());
++    // Krita Nova: titles escape "&" as "&&" for the dock tab bars and the
++    // Dockers menu, which treat a single "&" as a shortcut mark; the label
++    // shows text as it is
++    d->titleLabel->setText(dockWidget->windowTitle().replace(QLatin1String("&&"), QLatin1String("&")));
+ 
+     QSizePolicy sizePolicy =  d->titleLabel->sizePolicy();
+     sizePolicy.setVerticalPolicy(QSizePolicy::Ignored);
+@@ -199,7 +202,7 @@ void KoDockWidgetTitleBar::Private::featuresChanged(QDockWidget::DockWidgetFeatu
+ 
+ void KoDockWidgetTitleBar::Private::dockWidgetTitleChanged(const QString &title)
+ {
+-    titleLabel->setText(title);
++    titleLabel->setText(QString(title).replace(QLatin1String("&&"), QLatin1String("&")));
+ }
+ 
+ 
 diff --git a/plugins/dockers/textproperties/NovaTextPanelDock.cpp b/plugins/dockers/textproperties/NovaTextPanelDock.cpp
 index fd003b0..7e2d5ba 100644
 --- a/plugins/dockers/textproperties/NovaTextPanelDock.cpp
@@ -56,7 +103,7 @@ index 86f995d..b71e29a 100644
  Q_SIGNALS:
      void textColorChanged();
 diff --git a/plugins/dockers/textproperties/TextPropertiesPlugin.cpp b/plugins/dockers/textproperties/TextPropertiesPlugin.cpp
-index ebb28f0..53b48a8 100644
+index ebb28f0..35d13df 100644
 --- a/plugins/dockers/textproperties/TextPropertiesPlugin.cpp
 +++ b/plugins/dockers/textproperties/TextPropertiesPlugin.cpp
 @@ -97,18 +97,15 @@ public:
@@ -83,7 +130,7 @@ index ebb28f0..53b48a8 100644
      }
  
      virtual Qt::DockWidgetArea defaultDockWidgetArea() const
-@@ -118,31 +115,24 @@ public:
+@@ -118,31 +115,25 @@ public:
  
      QDockWidget* createDockWidget() override
      {
@@ -93,7 +140,8 @@ index ebb28f0..53b48a8 100644
 -            : new NovaTextPanelDock(i18nc("@title:window", "Paragraph"),
 -                                    QStringLiteral("qrc:/NovaParagraphPanel.qml"), QStringLiteral("NovaParagraphPanel"));
 +        NovaTextPanelDock *dockWidget =
-+            new NovaTextPanelDock(i18nc("@title:window", "Character & Paragraph"),
++            // "&&": a single "&" would show as a shortcut mark in the dock tabs
++            new NovaTextPanelDock(i18nc("@title:window", "Character && Paragraph"),
 +                                  QStringLiteral("qrc:/NovaTextPanel.qml"), QStringLiteral("NovaTextPanel"));
          dockWidget->setObjectName(id());
          return dockWidget;
