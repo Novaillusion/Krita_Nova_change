@@ -1,0 +1,266 @@
+Krita Nova 112 - one Character & Paragraph panel, like Photoshop
+
+The text panels follow Photoshop's layout (step 3 of the text plan):
+
+- the Text tool's options bar (patch 37) is the main place for type: font,
+  style, size, alignment, color;
+- the separate Character and Paragraph dockers (patch 36) are now one
+  "Character & Paragraph" docker (id NovaTextPanel) with a Character and a
+  Paragraph tab (NovaTextPanel.qml, holding the two existing panels). It is
+  hidden at first, like Photoshop's panels; the options bar's A and the
+  pilcrow buttons open it on the Character or the Paragraph tab
+  (NovaTextPanelDock::showTab);
+- the Text Properties docker, with all of Krita's text options, stays
+  hidden by default (as upstream) and available under Settings > Dockers
+  and the options' "Open Text Properties".
+
+SvgTextTool looks up the new docker to give the options bar its panel and
+(shared, patch 111) observer. Saved layouts that showed the old Character
+or Paragraph docker no longer find them; the new panel opens from the
+options bar.
+
+diff --git a/plugins/dockers/textproperties/NovaTextPanelDock.cpp b/plugins/dockers/textproperties/NovaTextPanelDock.cpp
+index fd003b0..7e2d5ba 100644
+--- a/plugins/dockers/textproperties/NovaTextPanelDock.cpp
++++ b/plugins/dockers/textproperties/NovaTextPanelDock.cpp
+@@ -112,6 +112,15 @@ void NovaTextPanelDock::showPanel(const QString &dockId)
+     }
+ }
+ 
++void NovaTextPanelDock::showTab(int tab)
++{
++    show();
++    raise();
++    if (m_quickWidget && m_quickWidget->rootObject()) {
++        m_quickWidget->rootObject()->setProperty("currentTab", tab);
++    }
++}
++
+ QObject *NovaTextPanelDock::canvasObserverObject() const
+ {
+     return m_observer;
+diff --git a/plugins/dockers/textproperties/NovaTextPanelDock.h b/plugins/dockers/textproperties/NovaTextPanelDock.h
+index 86f995d..b71e29a 100644
+--- a/plugins/dockers/textproperties/NovaTextPanelDock.h
++++ b/plugins/dockers/textproperties/NovaTextPanelDock.h
+@@ -49,8 +49,10 @@ public:
+     Q_INVOKABLE void pickTextColor();
+     /// show the Text Properties docker, with all of Krita's text options
+     Q_INVOKABLE void showMoreOptions();
+-    /// show a docker by id (NovaTextCharacter, NovaTextParagraph, TextProperties)
++    /// show a docker by id (NovaTextPanel, TextProperties)
+     Q_INVOKABLE void showPanel(const QString &dockId);
++    /// Krita Nova (patch 112): show this panel on a tab (0 Character, 1 Paragraph)
++    Q_INVOKABLE void showTab(int tab);
+ 
+ Q_SIGNALS:
+     void textColorChanged();
+diff --git a/plugins/dockers/textproperties/TextPropertiesPlugin.cpp b/plugins/dockers/textproperties/TextPropertiesPlugin.cpp
+index ebb28f0..53b48a8 100644
+--- a/plugins/dockers/textproperties/TextPropertiesPlugin.cpp
++++ b/plugins/dockers/textproperties/TextPropertiesPlugin.cpp
+@@ -97,18 +97,15 @@ public:
+ 
+ };
+ 
+-/// Krita Nova (patch 36): the Photoshop-style Character and Paragraph panels
++/// Krita Nova (patch 36, 112): the Photoshop-style Character & Paragraph
++/// panel (one docker with a Character and a Paragraph tab). Hidden at first,
++/// like Photoshop's: the Text tool's options bar is the main place for type,
++/// and its A and ¶ buttons open this panel on the matching tab.
+ class NovaTextPanelDockFactory : public KoDockFactoryBase {
+ public:
+-    NovaTextPanelDockFactory(const QString &id, bool character)
+-        : m_id(id)
+-        , m_character(character)
+-    {
+-    }
+-
+     QString id() const override
+     {
+-        return m_id;
++        return QStringLiteral("NovaTextPanel");
+     }
+ 
+     virtual Qt::DockWidgetArea defaultDockWidgetArea() const
+@@ -118,31 +115,24 @@ public:
+ 
+     QDockWidget* createDockWidget() override
+     {
+-        NovaTextPanelDock *dockWidget = m_character
+-            ? new NovaTextPanelDock(i18nc("@title:window", "Character"),
+-                                    QStringLiteral("qrc:/NovaCharacterPanel.qml"), QStringLiteral("NovaCharacterPanel"))
+-            : new NovaTextPanelDock(i18nc("@title:window", "Paragraph"),
+-                                    QStringLiteral("qrc:/NovaParagraphPanel.qml"), QStringLiteral("NovaParagraphPanel"));
++        NovaTextPanelDock *dockWidget =
++            new NovaTextPanelDock(i18nc("@title:window", "Character & Paragraph"),
++                                  QStringLiteral("qrc:/NovaTextPanel.qml"), QStringLiteral("NovaTextPanel"));
+         dockWidget->setObjectName(id());
+         return dockWidget;
+     }
+ 
+     DockPosition defaultDockPosition() const override
+     {
+-        return DockRight;
++        return DockMinimized;
+     }
+-
+-private:
+-    QString m_id;
+-    bool m_character;
+ };
+ 
+ TextPropertiesPlugin::TextPropertiesPlugin(QObject *parent, const QVariantList &)
+     : QObject(parent)
+ {
+     KoDockRegistry::instance()->add(new TextPropertiesDockFactory());
+-    KoDockRegistry::instance()->add(new NovaTextPanelDockFactory(QStringLiteral("NovaTextCharacter"), true));
+-    KoDockRegistry::instance()->add(new NovaTextPanelDockFactory(QStringLiteral("NovaTextParagraph"), false));
++    KoDockRegistry::instance()->add(new NovaTextPanelDockFactory());
+ }
+ 
+ TextPropertiesPlugin::~TextPropertiesPlugin()
+diff --git a/plugins/dockers/textproperties/qml/NovaTextOptionsBar.qml b/plugins/dockers/textproperties/qml/NovaTextOptionsBar.qml
+index 82fccef..97f28be 100644
+--- a/plugins/dockers/textproperties/qml/NovaTextOptionsBar.qml
++++ b/plugins/dockers/textproperties/qml/NovaTextOptionsBar.qml
+@@ -256,14 +256,14 @@ Flow {
+                 height: root.rowHeight;
+                 text: "A";
+                 tip: i18nc("@info:tooltip", "Show the Character panel");
+-                onActivated: if (root.panel) root.panel.showPanel("NovaTextCharacter");
++                onActivated: if (root.panel) root.panel.showTab(0);
+             }
+             NovaToggle {
+                 width: root.rowHeight;
+                 height: root.rowHeight;
+                 text: "¶";
+                 tip: i18nc("@info:tooltip", "Show the Paragraph panel");
+-                onActivated: if (root.panel) root.panel.showPanel("NovaTextParagraph");
++                onActivated: if (root.panel) root.panel.showTab(1);
+             }
+         }
+     }
+diff --git a/plugins/dockers/textproperties/qml/NovaTextPanel.qml b/plugins/dockers/textproperties/qml/NovaTextPanel.qml
+new file mode 100644
+index 0000000..8ce8c45
+--- /dev/null
++++ b/plugins/dockers/textproperties/qml/NovaTextPanel.qml
+@@ -0,0 +1,74 @@
++/*
++ *  SPDX-FileCopyrightText: 2026 Krita Nova
++ *
++ *  SPDX-License-Identifier: GPL-2.0-or-later
++ */
++import QtQuick 2.15
++import QtQuick.Controls 2.15
++import QtQuick.Layouts 1.12
++import org.krita.flake.text 1.0
++import org.krita.components 1.0 as Kis
++
++/**
++ * Krita Nova (patch 112): the Character & Paragraph panel - Photoshop's
++ * Character and Paragraph panels as two tabs of one docker. The Text tool's
++ * options bar is the main place for type; this panel holds the rest.
++ */
++Control {
++    id: root;
++    anchors.fill: parent;
++
++    property TextPropertiesCanvasObserver canvasObserver: TextPropertiesCanvasObserver {
++    }
++    /// NovaTextPanelDock: text color, More options, showing a tab
++    property QtObject panel: null;
++    /// 0 = Character, 1 = Paragraph (set by NovaTextPanelDock::showTab)
++    property int currentTab: 0;
++    onCurrentTabChanged: tabs.currentIndex = currentTab;
++
++    Kis.ThemedControl {
++        id: pal;
++    }
++    palette: pal.palette;
++    background: Rectangle {
++        color: palette.window;
++    }
++
++    TabBar {
++        id: tabs;
++        anchors.right: parent.right;
++        anchors.left: parent.left;
++        anchors.top: parent.top;
++        anchors.topMargin: 3;
++        anchors.leftMargin: 6;
++        anchors.rightMargin: 6;
++        onCurrentIndexChanged: root.currentTab = currentIndex;
++        Kis.TabButtonBase {
++            text: i18nc("@title:tab", "Character");
++        }
++        Kis.TabButtonBase {
++            text: i18nc("@title:tab", "Paragraph");
++        }
++    }
++
++    StackLayout {
++        currentIndex: tabs.currentIndex;
++        anchors.top: tabs.bottom;
++        anchors.bottom: parent.bottom;
++        anchors.left: parent.left;
++        anchors.right: parent.right;
++
++        Item {
++            NovaCharacterPanel {
++                canvasObserver: root.canvasObserver;
++                panel: root.panel;
++            }
++        }
++        Item {
++            NovaParagraphPanel {
++                canvasObserver: root.canvasObserver;
++                panel: root.panel;
++            }
++        }
++    }
++}
+diff --git a/plugins/dockers/textproperties/textproperties.qrc b/plugins/dockers/textproperties/textproperties.qrc
+index 1973fe6..69acb98 100644
+--- a/plugins/dockers/textproperties/textproperties.qrc
++++ b/plugins/dockers/textproperties/textproperties.qrc
+@@ -61,6 +61,7 @@
+         <file alias="TextPropertyConfigDialog.qml">qml/TextPropertyConfigDialog.qml</file>
+         <file alias="CssStylePresetEdit.qml">qml/CssStylePresetEdit.qml</file>
+         <file alias="TextAreaOptions.qml">qml/TextAreaOptions.qml</file>
++        <file alias="NovaTextPanel.qml">qml/NovaTextPanel.qml</file>
+         <file alias="NovaCharacterPanel.qml">qml/NovaCharacterPanel.qml</file>
+         <file alias="NovaParagraphPanel.qml">qml/NovaParagraphPanel.qml</file>
+         <file alias="NovaLengthField.qml">qml/NovaLengthField.qml</file>
+diff --git a/plugins/tools/svgtexttool/SvgTextTool.cpp b/plugins/tools/svgtexttool/SvgTextTool.cpp
+index 6a713e9..a5f196a 100644
+--- a/plugins/tools/svgtexttool/SvgTextTool.cpp
++++ b/plugins/tools/svgtexttool/SvgTextTool.cpp
+@@ -273,8 +273,9 @@ QWidget *SvgTextTool::createOptionWidget()
+     connect(m_optionManager->optionsModel(), SIGNAL(pasteRichtTextByDefaultChanged(bool)), this, SLOT(slotUpdateTextPasteBehaviour()));
+     const KisCanvas2 *canvas2 = qobject_cast<const KisCanvas2 *>(this->canvas());
+     if (canvas2 && canvas2->viewManager()->mainWindow()) {
+-        // Krita Nova (patch 37): the options bar edits the Character panel's text
+-        if (QDockWidget *characterPanel = canvas2->viewManager()->mainWindow()->dockWidget("NovaTextCharacter")) {
++        // Krita Nova (patch 37, 112): the options bar edits the same text as the
++        // Character & Paragraph panel, and its A and ¶ buttons open it
++        if (QDockWidget *characterPanel = canvas2->viewManager()->mainWindow()->dockWidget("NovaTextPanel")) {
+             if (optionWidget->errors().isEmpty() && optionWidget->rootObject()) {
+                 optionWidget->rootObject()->setProperty("novaPanel", QVariant::fromValue(static_cast<QObject *>(characterPanel)));
+                 optionWidget->rootObject()->setProperty("novaObserver", characterPanel->property("canvasObserver"));
+diff --git a/plugins/tools/svgtexttool/SvgTextToolOptions.qml b/plugins/tools/svgtexttool/SvgTextToolOptions.qml
+index d0aed9f..3264373 100644
+--- a/plugins/tools/svgtexttool/SvgTextToolOptions.qml
++++ b/plugins/tools/svgtexttool/SvgTextToolOptions.qml
+@@ -16,8 +16,8 @@ Control {
+     property SvgTextToolOptionsManager manager: SvgTextToolOptionsManager{};
+ 
+     // Krita Nova (patch 37): the options bar (font, style, size, alignment,
+-    // color) of the Character panel's text, set by SvgTextTool when the
+-    // Character panel (NovaTextCharacter) exists
++    // color) of the text, set by SvgTextTool when the Character & Paragraph
++    // panel (NovaTextPanel) exists
+     property QtObject novaPanel: null;
+     property QtObject novaObserver: null;
+ 
