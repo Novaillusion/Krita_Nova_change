@@ -1211,10 +1211,10 @@ index acb0fcc..fba1607 100644
                      active: root.props ? root.props.fontVariantNumeric.fractions === KoSvgText.NumericFractionsDiagonal : false;
 diff --git a/plugins/dockers/textproperties/qml/NovaFontPicker.qml b/plugins/dockers/textproperties/qml/NovaFontPicker.qml
 new file mode 100644
-index 0000000..b1c50bd
+index 0000000..415f095
 --- /dev/null
 +++ b/plugins/dockers/textproperties/qml/NovaFontPicker.qml
-@@ -0,0 +1,586 @@
+@@ -0,0 +1,589 @@
 +/*
 + *  SPDX-FileCopyrightText: 2026 Krita Nova
 + *
@@ -1464,7 +1464,10 @@ index 0000000..b1c50bd
 +                // filters: class, favourites, variable fonts, similar fonts, clear
 +                RowLayout {
 +                    Layout.fillWidth: true;
++                    // a nested layout fills the height by default: only the list may grow
++                    Layout.fillHeight: false;
 +                    Layout.preferredHeight: 26;
++                    Layout.maximumHeight: 26;
 +                    spacing: 4;
 +
 +                    ComboBox {
