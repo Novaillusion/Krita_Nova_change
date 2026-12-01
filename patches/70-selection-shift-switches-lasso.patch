@@ -5,6 +5,8 @@ Krita Nova 70 - Selection tools: Shift switches freehand <-> polygon
   Move, Fill, Gradient, Measure, the selection tools...) does not switch:
   the press goes to the selection tool, where Shift held when the
   selection starts means Add to selection, as in Krita.
+  The same in the Text tool, where Shift + click extends the text
+  selection.
 - Freehand Selection: pressing Shift while drawing switches to straight
   segments (polygon): a straight line follows the cursor; lifting the pen
   with Shift held leaves a corner there and further clicks add corners;
@@ -18,7 +20,7 @@ KisToolPolylineBase::setShiftSwitchesToFreehand; only these two tools turn
 them on.)
 
 diff --git a/libs/ui/input/kis_tool_invocation_action.cpp b/libs/ui/input/kis_tool_invocation_action.cpp
-index 27fc366..f77dbe0 100644
+index 27fc366..335f87c 100644
 --- a/libs/ui/input/kis_tool_invocation_action.cpp
 +++ b/libs/ui/input/kis_tool_invocation_action.cpp
 @@ -26,6 +26,7 @@ class KisToolInvocationAction::Private
@@ -29,17 +31,21 @@ index 27fc366..f77dbe0 100644
      bool isUsingOtherColor {false};
  
      QPointer<KisToolProxy> activatedToolProxy;
-@@ -106,6 +107,17 @@ void KisToolInvocationAction::activate(int shortcut)
+@@ -106,6 +107,21 @@ void KisToolInvocationAction::activate(int shortcut)
              break;
      }
  
 +    // Krita Nova: in a selection tool, a "temporary tool" shortcut (such as
 +    // Shift + Left Button: Activate Line Tool) does not leave the tool: the
-+    // press goes to the selection tool, where Shift means Add to selection
++    // press goes to the selection tool, where Shift means Add to selection.
++    // The same in the Text tool, where Shift + click extends the text
++    // selection (it switched to the Line tool)
 +    d->skippedToolSwitch = false;
++    const QString novaActiveTool = inputManager()->canvas()->canvasController()->toolManager()
++        ? inputManager()->canvas()->canvasController()->toolManager()->activeToolId() : QString();
 +    if (!temporaryToolId.isEmpty()
-+        && inputManager()->canvas()->canvasController()->toolManager()
-+        && inputManager()->canvas()->canvasController()->toolManager()->activeToolId().startsWith(QLatin1String("KisToolSelect"))) {
++        && (novaActiveTool.startsWith(QLatin1String("KisToolSelect"))
++            || novaActiveTool == QLatin1String("SvgTextTool"))) {
 +        temporaryToolId.clear();
 +        d->skippedToolSwitch = true;
 +    }
@@ -47,7 +53,7 @@ index 27fc366..f77dbe0 100644
      if (!temporaryToolId.isEmpty()) {
          inputManager()->canvas()->canvasController()->toolManager()->switchToolRequested(temporaryToolId);
      }
-@@ -140,7 +152,9 @@ void KisToolInvocationAction::deactivate(int shortcut)
+@@ -140,7 +156,9 @@ void KisToolInvocationAction::deactivate(int shortcut)
          d->activatedToolProxy.clear();
      }
  
