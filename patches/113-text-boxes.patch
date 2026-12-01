@@ -1,0 +1,421 @@
+Krita Nova 113 - Photoshop-style text boxes
+
+Dragging a box with the Text tool used to keep only its width (SVG
+inline-size): the height was dropped, the text sat on a baseline at the
+top of the dragged area and the editor showed a baseline with two short
+side marks, which read as text outside its box.
+
+Now a dragged box becomes a real text frame, like Photoshop's paragraph
+text (SvgCreateTextStrategy):
+- the text flows inside an invisible rectangle with the box's width and
+  height (SVG shape-inside; the rectangle has no stroke or fill, is owned by
+  the text and is saved in the file with it); text that does not fit is
+  clipped at the bottom, as in Photoshop;
+- the rectangle is named "nova_text_box_<id>" (its SVG id), which marks it
+  as a text box (SvgTextBoxHelper.h);
+- while the text is edited, the box shows a frame with eight handles; drag
+  them to resize the box (SvgResizeTextBoxStrategy, undoable "Resize Text
+  Box"), and the text reflows.
+
+A click (no drag), a Ctrl-drag and text flowed into an existing shape work
+as before.
+
+diff --git a/plugins/tools/svgtexttool/CMakeLists.txt b/plugins/tools/svgtexttool/CMakeLists.txt
+index 1a74341..cc09b27 100644
+--- a/plugins/tools/svgtexttool/CMakeLists.txt
++++ b/plugins/tools/svgtexttool/CMakeLists.txt
+@@ -31,6 +31,7 @@ set (SvgTextTool_SRCS
+     SvgChangeTextPathInfoStrategy.cpp
+     SvgTextOnPathDecorationHelper.cpp
+     SvgChangeTextPaddingMarginStrategy.cpp
++    SvgResizeTextBoxStrategy.cpp
+ 
+     glyphpalette/GlyphPaletteDialog.cpp
+     glyphpalette/GlyphPaletteProxyModel.cpp
+diff --git a/plugins/tools/svgtexttool/SvgCreateTextStrategy.cpp b/plugins/tools/svgtexttool/SvgCreateTextStrategy.cpp
+index f68ac9a..4e57181 100644
+--- a/plugins/tools/svgtexttool/SvgCreateTextStrategy.cpp
++++ b/plugins/tools/svgtexttool/SvgCreateTextStrategy.cpp
+@@ -5,6 +5,10 @@
+  */
+ 
+ #include "SvgCreateTextStrategy.h"
++#include "SvgTextBoxHelper.h"
++#include <KoShapeStrokeModel.h>
++#include <KoShapeBackground.h>
++#include <QPainterPath>
+ #include "SvgTextTool.h"
+ 
+ #include <KoFontRegistry.h>
+@@ -141,7 +145,13 @@ KUndo2Command *SvgCreateTextStrategy::createCommand()
+     if (rectangle.width() < m_minSizeInline.width() && rectangle.height() < m_minSizeInline.height()) {
+         unwrappedText = true;
+     }
+-    if (!unwrappedText) {
++    // Krita Nova (patch 113): a dragged box becomes a Photoshop-style text box:
++    // the text flows inside an invisible rectangle with the box's width and
++    // height (SVG shape-inside), not a width-only text (inline-size)
++    const bool textBox = !unwrappedText && !m_flowShape;
++    if (textBox) {
++        properties.removeProperty(KoSvgTextProperties::InlineSizeId);
++    } else if (!unwrappedText) {
+         KoSvgText::AutoValue val;
+         val.isAuto = false;
+         val.customValue = writingMode == KoSvgText::HorizontalTB? rectangle.width(): rectangle.height();
+@@ -222,6 +232,17 @@ KUndo2Command *SvgCreateTextStrategy::createCommand()
+ 
+     parentCommand->setText(cmd->text());
+ 
++    if (textBox) {
++        QPainterPath boxPath;
++        boxPath.addRect(rectangle);
++        KoPathShape *box = KoPathShape::createShapeFromPainterPath(boxPath);
++        box->setName(SvgTextBox::newName());
++        box->setStroke(KoShapeStrokeModelSP());
++        box->setBackground(QSharedPointer<KoShapeBackground>());
++        textShape->setPosition(rectangle.topLeft());
++        new KoSvgTextAddShapeCommand(textShape, box, true, parentCommand);
++    }
++
+     if (m_flowShape) {
+         textShape->setPosition(m_flowShape->absolutePosition(KoFlake::TopLeft));
+ 
+diff --git a/plugins/tools/svgtexttool/SvgResizeTextBoxStrategy.cpp b/plugins/tools/svgtexttool/SvgResizeTextBoxStrategy.cpp
+new file mode 100644
+index 0000000..0aab3d4
+--- /dev/null
++++ b/plugins/tools/svgtexttool/SvgResizeTextBoxStrategy.cpp
+@@ -0,0 +1,84 @@
++/*
++ *  SPDX-FileCopyrightText: 2026 Krita Nova
++ *
++ *  SPDX-License-Identifier: GPL-3.0-or-later
++ */
++#include "SvgResizeTextBoxStrategy.h"
++
++#include <KoPathShape.h>
++#include <KoShapeMoveCommand.h>
++#include <KoShapeSizeCommand.h>
++#include <KoToolBase.h>
++#include <kundo2command.h>
++#include <klocalizedstring.h>
++
++SvgResizeTextBoxStrategy::SvgResizeTextBoxStrategy(KoToolBase *tool, KoPathShape *box, int handle, const QPointF &clicked)
++    : KoInteractionStrategy(tool)
++    , m_box(box)
++    , m_handle(handle)
++    , m_start(clicked)
++    , m_oldRect(box->absoluteOutlineRect())
++    , m_oldSize(box->size())
++    , m_oldTopLeft(box->absolutePosition(KoFlake::TopLeft))
++    , m_newSize(m_oldSize)
++    , m_newTopLeft(m_oldTopLeft)
++{
++}
++
++void SvgResizeTextBoxStrategy::handleMouseMove(const QPointF &mouseLocation, Qt::KeyboardModifiers modifiers)
++{
++    Q_UNUSED(modifiers);
++    if (m_oldRect.width() <= 0 || m_oldRect.height() <= 0) return;
++
++    const QPointF d = mouseLocation - m_start;
++    QRectF r = m_oldRect;
++    const bool left = m_handle == 0 || m_handle == 6 || m_handle == 7;
++    const bool right = m_handle == 2 || m_handle == 3 || m_handle == 4;
++    const bool top = m_handle == 0 || m_handle == 1 || m_handle == 2;
++    const bool bottom = m_handle == 4 || m_handle == 5 || m_handle == 6;
++    const qreal minSize = 4.0; // pt
++    if (left) r.setLeft(qMin(r.left() + d.x(), r.right() - minSize));
++    if (right) r.setRight(qMax(r.right() + d.x(), r.left() + minSize));
++    if (top) r.setTop(qMin(r.top() + d.y(), r.bottom() - minSize));
++    if (bottom) r.setBottom(qMax(r.bottom() + d.y(), r.top() + minSize));
++
++    // the box's own size is in its own coordinates: scale it like its outline
++    const QSizeF size(m_oldSize.width() * r.width() / m_oldRect.width(),
++                      m_oldSize.height() * r.height() / m_oldRect.height());
++    apply(size, r.topLeft());
++    m_changed = true;
++}
++
++void SvgResizeTextBoxStrategy::apply(const QSizeF &size, const QPointF &topLeft)
++{
++    m_box->update();
++    m_box->setSize(size);
++    m_box->setAbsolutePosition(topLeft, KoFlake::TopLeft);
++    m_box->update();
++    m_newSize = size;
++    m_newTopLeft = topLeft;
++}
++
++KUndo2Command *SvgResizeTextBoxStrategy::createCommand()
++{
++    if (!m_changed) return nullptr;
++    KUndo2Command *cmd = new KUndo2Command(kundo2_i18n("Resize Text Box"));
++    new KoShapeSizeCommand({m_box}, {m_oldSize}, {m_newSize}, cmd);
++    QList<QPointF> oldPositions {m_oldTopLeft};
++    QList<QPointF> newPositions {m_newTopLeft};
++    new KoShapeMoveCommand({m_box}, oldPositions, newPositions, KoFlake::TopLeft, cmd);
++    return cmd;
++}
++
++void SvgResizeTextBoxStrategy::cancelInteraction()
++{
++    if (m_changed) {
++        apply(m_oldSize, m_oldTopLeft);
++        m_changed = false;
++    }
++}
++
++void SvgResizeTextBoxStrategy::finishInteraction(Qt::KeyboardModifiers modifiers)
++{
++    Q_UNUSED(modifiers);
++}
+diff --git a/plugins/tools/svgtexttool/SvgResizeTextBoxStrategy.h b/plugins/tools/svgtexttool/SvgResizeTextBoxStrategy.h
+new file mode 100644
+index 0000000..3ddb4d4
+--- /dev/null
++++ b/plugins/tools/svgtexttool/SvgResizeTextBoxStrategy.h
+@@ -0,0 +1,42 @@
++/*
++ *  SPDX-FileCopyrightText: 2026 Krita Nova
++ *
++ *  SPDX-License-Identifier: GPL-3.0-or-later
++ */
++#ifndef SVGRESIZETEXTBOXSTRATEGY_H
++#define SVGRESIZETEXTBOXSTRATEGY_H
++
++#include <KoInteractionStrategy.h>
++#include <QPointF>
++#include <QRectF>
++#include <QSizeF>
++
++class KoPathShape;
++class KoToolBase;
++
++/// Krita Nova (patch 113): drags a handle of a text box (SvgTextBoxHelper.h)
++class SvgResizeTextBoxStrategy : public KoInteractionStrategy
++{
++public:
++    SvgResizeTextBoxStrategy(KoToolBase *tool, KoPathShape *box, int handle, const QPointF &clicked);
++
++    void handleMouseMove(const QPointF &mouseLocation, Qt::KeyboardModifiers modifiers) override;
++    KUndo2Command *createCommand() override;
++    void cancelInteraction() override;
++    void finishInteraction(Qt::KeyboardModifiers modifiers) override;
++
++private:
++    void apply(const QSizeF &size, const QPointF &topLeft);
++
++    KoPathShape *m_box;
++    int m_handle;
++    QPointF m_start;
++    QRectF m_oldRect;
++    QSizeF m_oldSize;
++    QPointF m_oldTopLeft;
++    QSizeF m_newSize;
++    QPointF m_newTopLeft;
++    bool m_changed {false};
++};
++
++#endif // SVGRESIZETEXTBOXSTRATEGY_H
+diff --git a/plugins/tools/svgtexttool/SvgTextBoxHelper.h b/plugins/tools/svgtexttool/SvgTextBoxHelper.h
+new file mode 100644
+index 0000000..d2fb838
+--- /dev/null
++++ b/plugins/tools/svgtexttool/SvgTextBoxHelper.h
+@@ -0,0 +1,86 @@
++/*
++ *  SPDX-FileCopyrightText: 2026 Krita Nova
++ *
++ *  SPDX-License-Identifier: GPL-3.0-or-later
++ */
++#ifndef SVGTEXTBOXHELPER_H
++#define SVGTEXTBOXHELPER_H
++
++#include <QLineF>
++#include <QPointF>
++#include <QRectF>
++#include <QString>
++#include <QUuid>
++#include <QVector>
++#include <Qt>
++
++#include <KoPathShape.h>
++#include <KoSvgTextShape.h>
++
++/**
++ * Krita Nova (patch 113): Photoshop-style text boxes. Dragging a box with the
++ * Text tool makes the text flow inside an invisible rectangle (SVG
++ * shape-inside) that keeps the width and the height of the box, instead of
++ * keeping only the width (inline-size). The rectangle is recognised by its
++ * name and can be resized with eight handles while the text is edited.
++ */
++namespace SvgTextBox {
++
++inline QString namePrefix()
++{
++    return QStringLiteral("nova_text_box");
++}
++
++/// a unique name: it becomes the rectangle's id when the text is saved
++inline QString newName()
++{
++    return namePrefix() + QLatin1Char('_')
++        + QUuid::createUuid().toString(QUuid::Id128).left(12);
++}
++
++/// the text's box, if it is a Krita Nova text box
++inline KoPathShape *box(const KoSvgTextShape *text)
++{
++    if (!text) return nullptr;
++    const QList<KoShape *> inside = text->shapesInside();
++    if (inside.size() != 1) return nullptr;
++    KoPathShape *path = dynamic_cast<KoPathShape *>(inside.first());
++    if (!path || !path->name().startsWith(namePrefix())) return nullptr;
++    return path;
++}
++
++/// handles: 0 top left, 1 top, 2 top right, 3 right, 4 bottom right,
++/// 5 bottom, 6 bottom left, 7 left
++inline QVector<QPointF> handles(const QRectF &r)
++{
++    const QPointF c = r.center();
++    return {r.topLeft(), QPointF(c.x(), r.top()), r.topRight(), QPointF(r.right(), c.y()),
++            r.bottomRight(), QPointF(c.x(), r.bottom()), r.bottomLeft(), QPointF(r.left(), c.y())};
++}
++
++/// the handle of the text's box under the point, or -1
++inline int handleAt(const KoSvgTextShape *text, const QPointF &point, qreal grab)
++{
++    KoPathShape *b = box(text);
++    if (!b) return -1;
++    const QVector<QPointF> points = handles(b->absoluteOutlineRect());
++    for (int i = 0; i < points.size(); ++i) {
++        if (QLineF(points[i], point).length() <= grab) return i;
++    }
++    return -1;
++}
++
++inline Qt::CursorShape cursorFor(int handle)
++{
++    switch (handle) {
++    case 0: case 4: return Qt::SizeFDiagCursor;
++    case 2: case 6: return Qt::SizeBDiagCursor;
++    case 1: case 5: return Qt::SizeVerCursor;
++    case 3: case 7: return Qt::SizeHorCursor;
++    default: return Qt::ArrowCursor;
++    }
++}
++
++} // namespace SvgTextBox
++
++#endif // SVGTEXTBOXHELPER_H
+diff --git a/plugins/tools/svgtexttool/SvgTextTool.cpp b/plugins/tools/svgtexttool/SvgTextTool.cpp
+index a5f196a..997be83 100644
+--- a/plugins/tools/svgtexttool/SvgTextTool.cpp
++++ b/plugins/tools/svgtexttool/SvgTextTool.cpp
+@@ -26,6 +26,8 @@
+ #include "SvgTextChangeTransformsOnRange.h"
+ #include "SvgChangeTextPathInfoStrategy.h"
+ #include "SvgChangeTextPaddingMarginStrategy.h"
++#include "SvgResizeTextBoxStrategy.h"
++#include "SvgTextBoxHelper.h"
+ #include <commands/KoSvgTextAddRemoveShapeCommands.h>
+ 
+ #include <QPainterPath>
+@@ -837,6 +839,21 @@ void SvgTextTool::paint(QPainter &gc, const KoViewConverter &converter)
+     gc.setTransform(converter.documentToView(), true);
+     {
+         KisHandlePainterHelper handlePainter(&gc, handleRadius(), decorationThickness());
++        // Krita Nova (patch 113): the frame and the handles of a text box
++        if (KoPathShape *box = SvgTextBox::box(shape)) {
++            const QRectF boxRect = box->absoluteOutlineRect();
++            handlePainter.setHandleStyle(KisHandleStyle::secondarySelection(handlePalette));
++            QPainterPath frame;
++            frame.addRect(boxRect);
++            handlePainter.drawPath(frame);
++            const QVector<QPointF> points = SvgTextBox::handles(boxRect);
++            for (int i = 0; i < points.size(); ++i) {
++                handlePainter.setHandleStyle(i == m_hoveredTextBoxHandle
++                                             ? KisHandleStyle::highlightedPrimaryHandles(handlePalette)
++                                             : KisHandleStyle::primarySelection(handlePalette));
++                handlePainter.drawHandleRect(points[i]);
++            }
++        }
+         if (!m_hoveredShapeHighlightRect.isEmpty()) {
+             handlePainter.setHandleStyle(KisHandleStyle::highlightedPrimaryHandlesWithSolidOutline(handlePalette));
+             QPainterPath path;
+@@ -901,6 +918,16 @@ void SvgTextTool::mousePressEvent(KoPointerEvent *event)
+             return;
+         }
+ 
++        if (m_highlightItem == HighlightItem::TextBoxHandle) {
++            // Krita Nova (patch 113): resize the text box
++            const int handle = SvgTextBox::handleAt(selectedShape, event->point, grabSensitivityInPt());
++            if (KoPathShape *box = SvgTextBox::box(selectedShape); box && handle >= 0) {
++                m_interactionStrategy.reset(new SvgResizeTextBoxStrategy(this, box, handle, event->point));
++                m_dragging = DragMode::TextBoxResize;
++                event->accept();
++                return;
++            }
++        }
+         if (m_highlightItem == HighlightItem::TypeSettingHandle) {
+             SvgTextCursor::TypeSettingModeHandle handle = m_textCursor.typeSettingHandleAtPos(handleGrabRect(event->point));
+             if (handle != SvgTextCursor::NoHandle) {
+@@ -1065,6 +1092,17 @@ void SvgTextTool::mouseMoveEvent(KoPointerEvent *event)
+                 m_highlightItem = HighlightItem::TypeSettingHandle;
+             }
+ 
++            m_hoveredTextBoxHandle = -1;
++            if (m_highlightItem == HighlightItem::None) {
++                // Krita Nova (patch 113): the handles of a text box
++                const int boxHandle = SvgTextBox::handleAt(selectedShape, event->point, sensitivity);
++                if (boxHandle >= 0) {
++                    m_highlightItem = HighlightItem::TextBoxHandle;
++                    m_hoveredTextBoxHandle = boxHandle;
++                    cursor = QCursor(SvgTextBox::cursorFor(boxHandle));
++                }
++            }
++
+             if (m_highlightItem == HighlightItem::None) {
+                 if (std::optional<InlineSizeInfo> info = InlineSizeInfo::fromShape(selectedShape)) {
+                     const QPolygonF zone = info->endLineGrabRect(sensitivity);
+@@ -1097,7 +1135,9 @@ void SvgTextTool::mouseMoveEvent(KoPointerEvent *event)
+         QPainterPath hoverPath = KisToolUtils::shapeHoverInfoCrossLayer(canvas(), event->point, shapeType, &isHorizontal);
+ 
+         bool textAreasHovered = false;
+-        if (m_textOnPathHelper.hitTest(event->point, canvas()->viewConverter()->viewToDocument()) ) {
++        if (m_highlightItem == HighlightItem::TextBoxHandle) {
++            // keep the resize cursor of the text box handle
++        } else if (m_textOnPathHelper.hitTest(event->point, canvas()->viewConverter()->viewToDocument()) ) {
+             cursor = Qt::ArrowCursor;
+         } else if(std::optional<QPointF> offsetVector = SvgChangeTextPaddingMarginStrategy::hitTest(selectedShape, event->point, grabSensitivityInPt())) {
+             cursor = lineToCursor(QLineF(QPointF(0, 0), offsetVector.value()).normalVector(), canvas());
+diff --git a/plugins/tools/svgtexttool/SvgTextTool.h b/plugins/tools/svgtexttool/SvgTextTool.h
+index e309352..6888090 100644
+--- a/plugins/tools/svgtexttool/SvgTextTool.h
++++ b/plugins/tools/svgtexttool/SvgTextTool.h
+@@ -220,6 +220,7 @@ private:
+         TextPathHandle,
+         InShapeOffset,
+         TypeSetting,
++        TextBoxResize, ///< Krita Nova (patch 113): a handle of a text box
+     };
+     enum class HighlightItem {
+         None = 0,
+@@ -227,6 +228,7 @@ private:
+         InlineSizeEndHandle,
+         MoveBorder,
+         TypeSettingHandle,
++        TextBoxHandle, ///< Krita Nova (patch 113)
+     };
+ 
+     QScopedPointer<SvgTextToolOptionsManager>m_optionManager;
+@@ -236,6 +238,7 @@ private:
+     DragMode m_dragging {DragMode::None};
+     std::unique_ptr<KoInteractionStrategy> m_interactionStrategy;
+     HighlightItem m_highlightItem {HighlightItem::None};
++    int m_hoveredTextBoxHandle {-1}; ///< Krita Nova (patch 113)
+     bool m_strategyAddingCommand {false};
+ 
+     QScopedPointer<KisSignalMapper> m_textTypeSignalsMapper;
