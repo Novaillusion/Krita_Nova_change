@@ -1,0 +1,113 @@
+Krita Nova 115 - Scale Image and other KoDialogs get the Nova frame; numbers on the left
+
+Scale To New Size (and other KoDialogs opened with exec() right after they
+are made, such as Canvas Size and Layer Size) still had Android's white
+frame. A KoDialog builds its layout in a queued call; exec() showed the
+dialog before that call ran, so at polish time the dialog had no layout for
+the title bar (patch 30) and got its platform frame back. The framer now
+builds the layout first (KoDialog's queuedLayoutUpdate), and the frame puts
+its room for the title bar into any new layout the dialog makes later.
+
+In Scale To New Size the numbers start at the left of their boxes, 6 px
+from the edge, like Photoshop's fields (they were right-aligned).
+diff --git a/libs/ui/KisTouchFriendlyStyle.cpp b/libs/ui/KisTouchFriendlyStyle.cpp
+index 7d0623f..abccc46 100644
+--- a/libs/ui/KisTouchFriendlyStyle.cpp
++++ b/libs/ui/KisTouchFriendlyStyle.cpp
+@@ -283,6 +283,13 @@ private:
+ 
+         QDialog *dialog = qobject_cast<QDialog *>(widget);
+         const bool stillFrameless = widget->windowFlags() & Qt::FramelessWindowHint;
++        // Krita Nova (patch 115): a KoDialog builds its layout in a queued
++        // call, which hasn't run yet when exec() shows it right after it was
++        // made (Scale Image, Canvas Size ...): build it now
++        if (dialog && stillFrameless && !dialog->layout()
++                && dialog->metaObject()->indexOfMethod("queuedLayoutUpdate()") >= 0) {
++            QMetaObject::invokeMethod(dialog, "queuedLayoutUpdate", Qt::DirectConnection);
++        }
+         if (dialog && stillFrameless && dialog->layout()) {
+             dialog->setProperty(NOVA_DECORATED_PROPERTY, true);
+             new DialogFrame(dialog);
+@@ -338,14 +345,7 @@ private:
+ 
+             m_barHeight = qMax(m_titleBar->sizeHint().height(), side + 4);
+ 
+-            // room for the title bar and the rounded outline
+-            QLayout *layout = dialog->layout();
+-            QMargins margins = layout->contentsMargins();
+-            margins.setTop(margins.top() + BORDER + m_barHeight);
+-            margins.setLeft(margins.left() + BORDER);
+-            margins.setRight(margins.right() + BORDER);
+-            margins.setBottom(margins.bottom() + BORDER);
+-            layout->setContentsMargins(margins);
++            applyMargins();
+ 
+             m_titleBar->installEventFilter(this);
+             dialog->installEventFilter(this);
+@@ -354,10 +354,29 @@ private:
+             m_titleBar->show();
+         }
+ 
++    private:
++        /// Room for the title bar and the rounded outline, once per layout:
++        /// a KoDialog makes a new layout when its buttons or page change.
++        void applyMargins()
++        {
++            QLayout *layout = m_dialog ? m_dialog->layout() : nullptr;
++            if (!layout || layout == m_marginsLayout) return;
++            m_marginsLayout = layout;
++            QMargins margins = layout->contentsMargins();
++            margins.setTop(margins.top() + BORDER + m_barHeight);
++            margins.setLeft(margins.left() + BORDER);
++            margins.setRight(margins.right() + BORDER);
++            margins.setBottom(margins.bottom() + BORDER);
++            layout->setContentsMargins(margins);
++        }
++
+     protected:
+         bool eventFilter(QObject *watched, QEvent *event) override
+         {
+             if (watched == m_dialog) {
++                if (event->type() == QEvent::LayoutRequest) {
++                    applyMargins();
++                }
+                 switch (event->type()) {
+                 case QEvent::Paint:
+                     paintBackground();
+@@ -434,6 +453,7 @@ private:
+         QWidget *m_titleBar {nullptr};
+         QLabel *m_title {nullptr};
+         int m_barHeight {0};
++        QPointer<QLayout> m_marginsLayout; // the layout that has the room
+         bool m_dragging {false};
+         QPoint m_dragOffset;
+     };
+diff --git a/libs/ui/imagesize/wdg_imagesize.cc b/libs/ui/imagesize/wdg_imagesize.cc
+index 3d4f527..18a3130 100644
+--- a/libs/ui/imagesize/wdg_imagesize.cc
++++ b/libs/ui/imagesize/wdg_imagesize.cc
+@@ -10,6 +10,8 @@
+ 
+ #include "wdg_imagesize.h"
+ 
++#include <QAbstractSpinBox>
++#include <QLineEdit>
+ #include <QLocale>
+ #include <kis_config.h>
+ 
+@@ -291,6 +293,15 @@ WdgImageSize::WdgImageSize(QWidget *parent, int width, int height, double resolu
+     this->setLayout(l);
+ 
+     m_page->pixelWidthDouble->setFocus();
++
++    // Krita Nova (patch 115): numbers start at the left of their boxes, with
++    // room from the edge, like Photoshop's fields
++    Q_FOREACH (QAbstractSpinBox *spinBox, m_page->findChildren<QAbstractSpinBox *>()) {
++        spinBox->setAlignment(Qt::AlignLeft | Qt::AlignVCenter);
++        if (QLineEdit *edit = spinBox->findChild<QLineEdit *>()) {
++            edit->setTextMargins(6, 0, 0, 0);
++        }
++    }
+ }
+ 
+ WdgImageSize::~WdgImageSize()
