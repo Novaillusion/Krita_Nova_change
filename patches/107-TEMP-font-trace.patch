@@ -23,7 +23,7 @@ files Krita's font index suggested and fontconfig's best matches
 To be removed once the cause is fixed.
 
 diff --git a/libs/flake/text/KoFontRegistry.cpp b/libs/flake/text/KoFontRegistry.cpp
-index a528a49..014318a 100644
+index a528a49..e32d703 100644
 --- a/libs/flake/text/KoFontRegistry.cpp
 +++ b/libs/flake/text/KoFontRegistry.cpp
 @@ -73,6 +73,9 @@ class Q_DECL_HIDDEN KoFontRegistry::Private
@@ -105,7 +105,7 @@ index a528a49..014318a 100644
                  charSet.reset(cs);
 +                // Krita Nova (patch 107, temporary): the best matches fontconfig found
 +                QStringList novaMatches;
-+                for (int k = 0; avalue && k < avalue->nfont && k < 3; k++) {
++                for (int k = 0; avalue.data() && k < avalue->nfont && k < 3; k++) {
 +                    FcChar8 *file = nullptr;
 +                    FcPatternGetString(avalue->fonts[k], FC_FILE, 0, &file);
 +                    novaMatches << (file ? QString::fromUtf8(reinterpret_cast<char *>(file)) : QString("?"));
