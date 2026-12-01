@@ -1,0 +1,1622 @@
+Krita Nova 114 - Photoshop-style font picker
+
+The font family boxes of the Text tool's options bar and of the Character
+& Paragraph panel become a font picker like Photoshop's, modelled on
+PhotoCraft's (craft-libs font-manager picker; design only, no code):
+
+- the field shows the text's family; a family that is not installed is
+  shown in italics with a warning mark (Krita draws a substitute). Typing
+  in it opens the list with what was typed as the search; Return on a
+  whole family name applies it;
+- the list has a search field that ignores case and accents ("eras"
+  finds "Éras"); names that start with it come first, then a word that
+  starts with it, then the rest; spaces and dashes may be left out;
+- filters: class (Serif, Slab Serif, Sans Serif, Script, Monospace,
+  Handwritten, Blackletter, Decorative: from each font's OS/2 family class
+  and PANOSE, its fixed pitch flag, else its name, as PhotoCraft and
+  Photoshop), favourites (stars), variable fonts and "similar fonts" (the
+  40 families closest to the text's font by class, PANOSE and weight); a
+  clear button turns them all off;
+- each family by name with a sample drawn in its own face; a star to make
+  it a favourite; an arrow that opens a family with several styles to
+  them (a style applies the family in that style);
+- the five recently used families first, in a "Recent" section, without a
+  search or filter;
+- a preview banner of the family under the pointer;
+- Up/Down, Page Up/Down, Return and Escape work from the search field.
+
+Favourites and recent families are kept in kritarc ([NovaFontPicker]) and
+shared by every picker (NovaFontListModel). FontStyleModel gets setFamily()
+for the style rows. The style box next to the family keeps showing only
+that family's styles.
+diff --git a/plugins/dockers/textproperties/CMakeLists.txt b/plugins/dockers/textproperties/CMakeLists.txt
+index ed2c819..ac05708 100644
+--- a/plugins/dockers/textproperties/CMakeLists.txt
++++ b/plugins/dockers/textproperties/CMakeLists.txt
+@@ -11,6 +11,7 @@ set(KRITA_TEXTPROPERTIES_SOURCES
+     CssStylePresetEditDialog.cpp
+     TextPropertiesCanvasObserver.cpp
+     NovaTextPanelDock.cpp
++    NovaFontListModel.cpp
+ )
+ 
+ qt_add_resources(KRITA_TEXTPROPERTIES_SOURCES textproperties.qrc)
+diff --git a/plugins/dockers/textproperties/FontStyleModel.cpp b/plugins/dockers/textproperties/FontStyleModel.cpp
+index 41469fe..dc6b797 100644
+--- a/plugins/dockers/textproperties/FontStyleModel.cpp
++++ b/plugins/dockers/textproperties/FontStyleModel.cpp
+@@ -213,6 +213,21 @@ void FontStyleModel::setFromTextPropertiesModel(KoSvgTextPropertiesModel *textPr
+     setStylesInfo(styles);
+ }
+ 
++void FontStyleModel::setFamily(const QString &family)
++{
++    QList<KoSvgText::FontFamilyStyleInfo> styles;
++    if (!family.isEmpty() && d->fontModel) {
++        QVector<KoResourceSP> res = d->fontModel->resourcesForFilename(family);
++        if (!res.isEmpty()) {
++            KoFontFamilySP fontFamily = res.first().staticCast<KoFontFamily>();
++            if (fontFamily) {
++                styles = fontFamily->styles();
++            }
++        }
++    }
++    setStylesInfo(styles);
++}
++
+ QModelIndex FontStyleModel::index(int row, int column, const QModelIndex &parent) const
+ {
+     Q_UNUSED(parent)
+diff --git a/plugins/dockers/textproperties/FontStyleModel.h b/plugins/dockers/textproperties/FontStyleModel.h
+index 3cfd16c..7ce2e40 100644
+--- a/plugins/dockers/textproperties/FontStyleModel.h
++++ b/plugins/dockers/textproperties/FontStyleModel.h
+@@ -46,6 +46,10 @@ public:
+     /// Update styles model from current text properties.
+     Q_INVOKABLE void setFromTextPropertiesModel(KoSvgTextPropertiesModel *textPropertiesModel);
+ 
++    /// Krita Nova (patch 114): the styles of a family by name, for the
++    /// font picker's style rows.
++    Q_INVOKABLE void setFamily(const QString &family);
++
+     // QAbstractItemModel interface
+ public:
+     QModelIndex index(int row, int column, const QModelIndex &parent = QModelIndex()) const override;
+diff --git a/plugins/dockers/textproperties/NovaFontListModel.cpp b/plugins/dockers/textproperties/NovaFontListModel.cpp
+new file mode 100644
+index 0000000..8d226b3
+--- /dev/null
++++ b/plugins/dockers/textproperties/NovaFontListModel.cpp
+@@ -0,0 +1,629 @@
++/*
++ *  SPDX-FileCopyrightText: 2026 Krita Nova
++ *
++ *  SPDX-License-Identifier: GPL-2.0-or-later
++ */
++#include "NovaFontListModel.h"
++
++#include <QApplication>
++#include <QCursor>
++#include <QHash>
++#include <QRegularExpression>
++#include <QSet>
++#include <QTimer>
++#include <QVector>
++
++#include <KConfigGroup>
++#include <KSharedConfig>
++#include <klocalizedstring.h>
++
++#include <KisResourceModel.h>
++#include <KisResourceTypes.h>
++#include <KoCSSFontInfo.h>
++#include <KoFontLibraryResourceUtils.h>
++#include <KoFontRegistry.h>
++#include <resources/KoFontFamily.h>
++
++#include FT_TRUETYPE_TABLES_H
++
++#include <algorithm>
++#include <optional>
++
++namespace {
++
++const char CONFIG_GROUP[] = "NovaFontPicker";
++const int RECENT_LIMIT = 5;
++const int SIMILAR_COUNT = 40;
++
++/// What a family's tables say about it, as the class filter and "similar
++/// fonts" read them.
++struct Traits {
++    bool valid = false;
++    int fontClass = -1;
++    quint8 panose[10] = {0, 0, 0, 0, 0, 0, 0, 0, 0, 0};
++    int weight = 400;
++
++    /// How unlike other is: 0 for the same traits, more the more they
++    /// differ. The class counts most, then the PANOSE digits both state,
++    /// then the weight.
++    qreal difference(const Traits &other) const
++    {
++        qreal d = 0;
++        if (fontClass != other.fontClass) d += 20;
++        // digits 1-9; 0 and 1 mean "any" and "no fit", so only stated ones count
++        for (int i = 1; i < 10; i++) {
++            if (panose[i] > 1 && other.panose[i] > 1) {
++                d += qMin(6, qAbs(int(panose[i]) - int(other.panose[i])));
++            }
++        }
++        return d + qAbs(weight - other.weight) / 100.0;
++    }
++
++    bool comparable() const
++    {
++        if (!valid) return false;
++        if (fontClass >= 0) return true;
++        for (int i = 0; i < 10; i++) {
++            if (panose[i] > 1) return true;
++        }
++        return false;
++    }
++};
++
++/// Lower case, accents removed: "Éras Bold" -> "eras bold".
++QString fold(const QString &text)
++{
++    const QString decomposed = text.normalized(QString::NormalizationForm_KD);
++    QString out;
++    out.reserve(decomposed.size());
++    for (const QChar c : decomposed) {
++        const QChar::Category cat = c.category();
++        if (cat == QChar::Mark_NonSpacing || cat == QChar::Mark_SpacingCombining
++                || cat == QChar::Mark_Enclosing) {
++            continue;
++        }
++        out.append(c);
++    }
++    return out.toCaseFolded();
++}
++
++QString withoutSpaces(QString text)
++{
++    text.remove(QLatin1Char(' '));
++    text.remove(QLatin1Char('-'));
++    text.remove(QLatin1Char('_'));
++    return text;
++}
++
++/// The class from the OS/2 sFamilyClass (high byte: the IBM class), the
++/// PANOSE digits, the fixed pitch flag and, last, the name; as PhotoCraft
++/// and Photoshop classify.
++int classify(const QString &family, int familyClass, const quint8 *panose, bool fixedPitch)
++{
++    const QString name = family.toLower();
++    auto has = [&](std::initializer_list<const char *> parts) {
++        for (const char *part : parts) {
++            if (name.contains(QLatin1String(part))) return true;
++        }
++        return false;
++    };
++    const QStringList words = name.split(QRegularExpression(QStringLiteral("[^\\p{L}\\p{N}]+")), Qt::SkipEmptyParts);
++
++    // PANOSE Latin Text proportion 9 is monospaced
++    if (fixedPitch || (panose[0] == 2 && panose[3] == 9)) return NovaFontListModel::Monospace;
++    if (has({"fraktur", "blackletter", "black letter", "textura", "old english", "schwabacher", "rotunda"})) {
++        return NovaFontListModel::Blackletter;
++    }
++    // PANOSE family kind: 3 Latin hand written, 4 decorative, 5 symbol
++    switch (panose[0]) {
++    case 3:
++        return (familyClass >> 8) == 10 ? NovaFontListModel::Script : NovaFontListModel::Handwritten;
++    case 4:
++    case 5:
++        return NovaFontListModel::Decorative;
++    default:
++        break;
++    }
++    switch (familyClass >> 8) {
++    case 1: case 2: case 3: case 4: case 7:
++        return NovaFontListModel::Serif; // 4 is Clarendon: bracketed serifs, not slabs
++    case 5:
++        return NovaFontListModel::SlabSerif;
++    case 8:
++        return NovaFontListModel::SansSerif;
++    case 9: case 12:
++        return NovaFontListModel::Decorative;
++    case 10:
++        return has({"hand", "marker", "brush", "pen", "chalk"}) ? NovaFontListModel::Handwritten
++                                                               : NovaFontListModel::Script;
++    default:
++        break;
++    }
++    // PANOSE Latin Text serif style: 11-15 sans, 6 square (slab), 2-10 serif
++    if (panose[0] == 2) {
++        if (panose[1] >= 11 && panose[1] <= 15) return NovaFontListModel::SansSerif;
++        if (panose[1] == 6) return NovaFontListModel::SlabSerif;
++        if (panose[1] >= 2 && panose[1] <= 10) return NovaFontListModel::Serif;
++    }
++    // last, the name (whole words, so "Encode Sans" isn't a "code" font)
++    for (const QString &w : words) {
++        if (w == QLatin1String("mono") || w == QLatin1String("monospace") || w == QLatin1String("monospaced")
++                || w == QLatin1String("code") || w == QLatin1String("courier") || w.startsWith(QLatin1String("consol"))) {
++            return NovaFontListModel::Monospace;
++        }
++    }
++    if (has({"slab"})) return NovaFontListModel::SlabSerif;
++    if (has({"sans", "grotesk", "grotesque", "gothic"})) return NovaFontListModel::SansSerif;
++    if (has({"serif", "roman", "garamond", "times", "bodoni", "baskerville", "caslon"})) return NovaFontListModel::Serif;
++    if (has({"hand", "marker", "brush", "chalk"})) return NovaFontListModel::Handwritten;
++    if (has({"script"})) return NovaFontListModel::Script;
++    return -1;
++}
++
++/// Traits of every family read so far, shared by the pickers.
++QHash<QString, Traits> &traitsCache()
++{
++    static QHash<QString, Traits> cache;
++    return cache;
++}
++
++Traits traitsOf(const QString &family)
++{
++    QHash<QString, Traits> &cache = traitsCache();
++    auto it = cache.constFind(family);
++    if (it != cache.constEnd()) return it.value();
++
++    Traits traits;
++    QVector<int> lengths;
++    KoCSSFontInfo info;
++    info.families = QStringList(family);
++    const std::vector<FT_FaceSP> faces =
++        KoFontRegistry::instance()->facesForCSSValues(lengths, info, QString(), 72, 72, true);
++    if (!faces.empty() && faces.front()) {
++        FT_Face face = faces.front().data();
++        int familyClass = 0;
++        TT_OS2 *os2 = static_cast<TT_OS2 *>(FT_Get_Sfnt_Table(face, FT_SFNT_OS2));
++        if (os2) {
++            for (int i = 0; i < 10; i++) {
++                traits.panose[i] = os2->panose[i];
++            }
++            familyClass = os2->sFamilyClass;
++            traits.weight = os2->usWeightClass;
++        }
++        TT_Postscript *post = static_cast<TT_Postscript *>(FT_Get_Sfnt_Table(face, FT_SFNT_POST));
++        const bool fixedPitch = FT_IS_FIXED_WIDTH(face) || (post && post->isFixedPitch);
++        traits.fontClass = classify(family, familyClass, traits.panose, fixedPitch);
++        traits.valid = true;
++    } else {
++        // no face to read: the name alone
++        const quint8 none[10] = {0, 0, 0, 0, 0, 0, 0, 0, 0, 0};
++        traits.fontClass = classify(family, 0, none, false);
++    }
++    cache.insert(family, traits);
++    return traits;
++}
++
++/// Every live picker list, so a star or a recent family shows in all of them.
++QList<NovaFontListModel *> &liveModels()
++{
++    static QList<NovaFontListModel *> models;
++    return models;
++}
++
++struct Prefs {
++    QStringList favourites;
++    QStringList recent;
++    bool loaded = false;
++
++    void load()
++    {
++        if (loaded) return;
++        KConfigGroup group = KSharedConfig::openConfig()->group(CONFIG_GROUP);
++        favourites = group.readEntry("favourites", QStringList());
++        recent = group.readEntry("recent", QStringList());
++        loaded = true;
++    }
++    void save()
++    {
++        KConfigGroup group = KSharedConfig::openConfig()->group(CONFIG_GROUP);
++        group.writeEntry("favourites", favourites);
++        group.writeEntry("recent", recent);
++    }
++};
++
++Prefs &prefs()
++{
++    static Prefs p;
++    p.load();
++    return p;
++}
++
++} // namespace
++
++struct NovaFontListModel::Private {
++    struct Family {
++        QString name;
++        QString folded;
++        QString foldedCompact;
++        QString foldedTypographic;
++        QVariantMap metadata;
++        bool variable = false;
++        bool color = false;
++        /// read from the resource when a row first shows it (-1 until then):
++        /// the styles don't survive the metadata's trip through the database
++        mutable int styleCount = -1;
++    };
++    struct Row {
++        int family = -1;
++        bool recent = false;
++    };
++
++    KisResourceModel *source {nullptr};
++    QTimer reloadTimer;
++    QVector<Family> families;
++    QHash<QString, int> familyIndex;
++    QVector<Row> rows;
++
++    QString searchText;
++    int fontClass = -1;
++    bool favouritesOnly = false;
++    bool variableOnly = false;
++    QString similarTo;
++    bool similarUnavailable = false;
++
++    /// 0 the name starts with the text, 1 a word does, 2 it is in the name,
++    /// 3 it is with the spaces left out; -1 no match
++    int rank(const Family &f, const QString &query, const QString &compactQuery) const
++    {
++        if (f.folded.startsWith(query)) return 0;
++        const int at = f.folded.indexOf(query);
++        if (at > 0) {
++            const QChar before = f.folded.at(at - 1);
++            return (before.isLetterOrNumber()) ? 2 : 1;
++        }
++        if (!f.foldedTypographic.isEmpty() && f.foldedTypographic.contains(query)) return 2;
++        if (!compactQuery.isEmpty() && f.foldedCompact.contains(compactQuery)) return 3;
++        return -1;
++    }
++};
++
++NovaFontListModel::NovaFontListModel(QObject *parent)
++    : QAbstractListModel(parent)
++    , d(new Private)
++{
++    d->source = new KisResourceModel(ResourceType::FontFamilies, this);
++    d->reloadTimer.setSingleShot(true);
++    d->reloadTimer.setInterval(100);
++    connect(&d->reloadTimer, SIGNAL(timeout()), this, SLOT(reload()));
++    connect(d->source, SIGNAL(modelReset()), this, SLOT(scheduleReload()));
++    connect(d->source, SIGNAL(rowsInserted(QModelIndex, int, int)), this, SLOT(scheduleReload()));
++    connect(d->source, SIGNAL(rowsRemoved(QModelIndex, int, int)), this, SLOT(scheduleReload()));
++    connect(d->source, SIGNAL(layoutChanged()), this, SLOT(scheduleReload()));
++    liveModels().append(this);
++    reload();
++}
++
++NovaFontListModel::~NovaFontListModel()
++{
++    liveModels().removeAll(this);
++}
++
++int NovaFontListModel::rowCount(const QModelIndex &parent) const
++{
++    if (parent.isValid()) return 0;
++    return d->rows.size();
++}
++
++QVariant NovaFontListModel::data(const QModelIndex &index, int role) const
++{
++    if (!index.isValid() || index.row() < 0 || index.row() >= d->rows.size()) return QVariant();
++    const Private::Row &row = d->rows.at(index.row());
++    const Private::Family &f = d->families.at(row.family);
++    switch (role) {
++    case Qt::DisplayRole:
++    case NameRole:
++        return f.name;
++    case MetadataRole:
++        return f.metadata;
++    case FavouriteRole:
++        return prefs().favourites.contains(f.name);
++    case SectionRole:
++        if (filtering()) return QString();
++        return row.recent ? i18nc("Font picker section", "Recent") : i18nc("Font picker section", "All Fonts");
++    case IsVariableRole:
++        return f.variable;
++    case IsColorRole:
++        return f.color;
++    case StyleCountRole:
++        if (f.styleCount < 0) {
++            const QVector<KoResourceSP> res = d->source->resourcesForFilename(f.name);
++            KoFontFamilySP family = res.isEmpty() ? KoFontFamilySP() : res.first().dynamicCast<KoFontFamily>();
++            f.styleCount = family ? family->styles().size() : 0;
++        }
++        return f.styleCount;
++    default:
++        return QVariant();
++    }
++}
++
++QHash<int, QByteArray> NovaFontListModel::roleNames() const
++{
++    QHash<int, QByteArray> roles;
++    roles[NameRole] = "name";
++    roles[MetadataRole] = "metadata";
++    roles[FavouriteRole] = "favourite";
++    roles[SectionRole] = "section";
++    roles[IsVariableRole] = "isVariable";
++    roles[IsColorRole] = "isColor";
++    roles[StyleCountRole] = "styleCount";
++    return roles;
++}
++
++QString NovaFontListModel::searchText() const { return d->searchText; }
++int NovaFontListModel::fontClass() const { return d->fontClass; }
++bool NovaFontListModel::favouritesOnly() const { return d->favouritesOnly; }
++bool NovaFontListModel::variableOnly() const { return d->variableOnly; }
++QString NovaFontListModel::similarTo() const { return d->similarTo; }
++bool NovaFontListModel::similarUnavailable() const { return d->similarUnavailable; }
++int NovaFontListModel::count() const { return d->rows.size(); }
++
++bool NovaFontListModel::filtering() const
++{
++    return !d->searchText.trimmed().isEmpty() || d->fontClass >= 0 || d->favouritesOnly
++            || d->variableOnly || !d->similarTo.isEmpty();
++}
++
++void NovaFontListModel::setSearchText(const QString &text)
++{
++    if (d->searchText == text) return;
++    d->searchText = text;
++    Q_EMIT filtersChanged();
++    rebuild();
++}
++
++void NovaFontListModel::setFontClass(int fontClass)
++{
++    if (fontClass < -1 || fontClass >= ClassCount) fontClass = -1;
++    if (d->fontClass == fontClass) return;
++    d->fontClass = fontClass;
++    Q_EMIT filtersChanged();
++    rebuild();
++}
++
++void NovaFontListModel::setFavouritesOnly(bool on)
++{
++    if (d->favouritesOnly == on) return;
++    d->favouritesOnly = on;
++    Q_EMIT filtersChanged();
++    rebuild();
++}
++
++void NovaFontListModel::setVariableOnly(bool on)
++{
++    if (d->variableOnly == on) return;
++    d->variableOnly = on;
++    Q_EMIT filtersChanged();
++    rebuild();
++}
++
++void NovaFontListModel::setSimilarTo(const QString &family)
++{
++    if (d->similarTo == family) return;
++    d->similarTo = family;
++    Q_EMIT filtersChanged();
++    rebuild();
++}
++
++QStringList NovaFontListModel::classNames() const
++{
++    return {
++        i18nc("Font class", "Serif"),
++        i18nc("Font class", "Slab Serif"),
++        i18nc("Font class", "Sans Serif"),
++        i18nc("Font class", "Script"),
++        i18nc("Font class", "Monospace"),
++        i18nc("Font class", "Handwritten"),
++        i18nc("Font class", "Blackletter"),
++        i18nc("Font class", "Decorative"),
++    };
++}
++
++bool NovaFontListModel::contains(const QString &family) const
++{
++    return d->familyIndex.contains(family);
++}
++
++int NovaFontListModel::rowOf(const QString &family) const
++{
++    int recentRow = -1;
++    for (int i = 0; i < d->rows.size(); i++) {
++        if (d->families.at(d->rows.at(i).family).name == family) {
++            if (!d->rows.at(i).recent) return i;
++            if (recentRow < 0) recentRow = i;
++        }
++    }
++    return recentRow;
++}
++
++QString NovaFontListModel::nameAt(int row) const
++{
++    if (row < 0 || row >= d->rows.size()) return QString();
++    return d->families.at(d->rows.at(row).family).name;
++}
++
++QVariantMap NovaFontListModel::metadataOf(const QString &family) const
++{
++    const int i = d->familyIndex.value(family, -1);
++    return i >= 0 ? d->families.at(i).metadata : QVariantMap();
++}
++
++bool NovaFontListModel::isFavourite(const QString &family) const
++{
++    return prefs().favourites.contains(family);
++}
++
++void NovaFontListModel::toggleFavourite(const QString &family)
++{
++    if (family.isEmpty()) return;
++    Prefs &p = prefs();
++    if (p.favourites.contains(family)) {
++        p.favourites.removeAll(family);
++    } else {
++        p.favourites.append(family);
++    }
++    p.save();
++    Q_FOREACH (NovaFontListModel *model, liveModels()) {
++        if (model->d->favouritesOnly) {
++            model->rebuild();
++        } else if (!model->d->rows.isEmpty()) {
++            Q_EMIT model->dataChanged(model->index(0), model->index(model->d->rows.size() - 1),
++                                      {FavouriteRole});
++        }
++    }
++}
++
++void NovaFontListModel::markUsed(const QString &family)
++{
++    if (family.isEmpty() || !contains(family)) return;
++    Prefs &p = prefs();
++    if (!p.recent.isEmpty() && p.recent.first() == family) return;
++    p.recent.removeAll(family);
++    p.recent.prepend(family);
++    while (p.recent.size() > RECENT_LIMIT) {
++        p.recent.removeLast();
++    }
++    p.save();
++    Q_FOREACH (NovaFontListModel *model, liveModels()) {
++        if (!model->filtering()) model->rebuild();
++    }
++}
++
++void NovaFontListModel::clearFilters()
++{
++    if (!filtering()) return;
++    d->searchText.clear();
++    d->fontClass = -1;
++    d->favouritesOnly = false;
++    d->variableOnly = false;
++    d->similarTo.clear();
++    Q_EMIT filtersChanged();
++    rebuild();
++}
++
++void NovaFontListModel::scheduleReload()
++{
++    d->reloadTimer.start();
++}
++
++void NovaFontListModel::reload()
++{
++    QVector<Private::Family> families;
++    const int n = d->source->rowCount();
++    families.reserve(n);
++    for (int row = 0; row < n; row++) {
++        const QModelIndex idx = d->source->index(row, 0);
++        Private::Family f;
++        f.name = idx.data(Qt::UserRole + KisAbstractResourceModel::Name).toString();
++        if (f.name.isEmpty()) continue;
++        f.metadata = idx.data(Qt::UserRole + KisAbstractResourceModel::MetaData).toMap();
++        f.folded = fold(f.name);
++        f.foldedCompact = withoutSpaces(f.folded);
++        const QString typographic = f.metadata.value(QStringLiteral("typographic_name")).toString();
++        if (!typographic.isEmpty() && typographic != f.name) f.foldedTypographic = fold(typographic);
++        f.variable = f.metadata.value(QStringLiteral("is_variable")).toBool();
++        f.color = f.metadata.value(QStringLiteral("color_bitmap")).toBool()
++                || f.metadata.value(QStringLiteral("color_clrv0")).toBool()
++                || f.metadata.value(QStringLiteral("color_clrv1")).toBool()
++                || f.metadata.value(QStringLiteral("color_svg")).toBool();
++        families.append(f);
++    }
++    std::sort(families.begin(), families.end(), [](const Private::Family &a, const Private::Family &b) {
++        const int c = QString::localeAwareCompare(a.folded, b.folded);
++        return c != 0 ? c < 0 : a.name < b.name;
++    });
++
++    d->families = families;
++    d->familyIndex.clear();
++    for (int i = 0; i < d->families.size(); i++) {
++        d->familyIndex.insert(d->families.at(i).name, i);
++    }
++    rebuild();
++}
++
++void NovaFontListModel::rebuild()
++{
++    const QString query = fold(d->searchText.trimmed());
++    const QString compactQuery = withoutSpaces(query);
++    const Prefs &p = prefs();
++
++    // reading the classes the first time opens every font: show that it works
++    bool busy = false;
++    if (d->fontClass >= 0 || !d->similarTo.isEmpty()) {
++        for (const Private::Family &f : qAsConst(d->families)) {
++            if (!traitsCache().contains(f.name)) {
++                busy = true;
++                break;
++            }
++        }
++    }
++    if (busy) QApplication::setOverrideCursor(Qt::WaitCursor);
++
++    QVector<QPair<int, int>> matches; // rank, family
++    for (int i = 0; i < d->families.size(); i++) {
++        const Private::Family &f = d->families.at(i);
++        if (d->favouritesOnly && !p.favourites.contains(f.name)) continue;
++        if (d->variableOnly && !f.variable) continue;
++        if (d->fontClass >= 0 && traitsOf(f.name).fontClass != d->fontClass) continue;
++        int rank = 0;
++        if (!query.isEmpty()) {
++            rank = d->rank(f, query, compactQuery);
++            if (rank < 0) continue;
++        }
++        matches.append(qMakePair(rank, i));
++    }
++
++    bool similarUnavailable = false;
++    if (!d->similarTo.isEmpty()) {
++        const Traits reference = traitsOf(d->similarTo);
++        if (reference.comparable()) {
++            QVector<QPair<qreal, int>> scored;
++            for (const QPair<int, int> &m : qAsConst(matches)) {
++                const QString &name = d->families.at(m.second).name;
++                const Traits traits = traitsOf(name);
++                if (!traits.valid) continue;
++                const qreal distance = (name == d->similarTo) ? -1.0 : reference.difference(traits);
++                scored.append(qMakePair(distance, m.second));
++            }
++            std::stable_sort(scored.begin(), scored.end(), [](const QPair<qreal, int> &a, const QPair<qreal, int> &b) {
++                return a.first < b.first;
++            });
++            matches.clear();
++            for (int i = 0; i < scored.size() && i < SIMILAR_COUNT; i++) {
++                matches.append(qMakePair(0, scored.at(i).second));
++            }
++        } else {
++            similarUnavailable = true;
++        }
++    } else if (!query.isEmpty()) {
++        std::stable_sort(matches.begin(), matches.end(), [](const QPair<int, int> &a, const QPair<int, int> &b) {
++            return a.first < b.first;
++        });
++    }
++
++    if (busy) QApplication::restoreOverrideCursor();
++
++    beginResetModel();
++    d->rows.clear();
++    if (!filtering()) {
++        for (const QString &name : p.recent) {
++            const int i = d->familyIndex.value(name, -1);
++            if (i >= 0) d->rows.append({i, true});
++        }
++    }
++    for (const QPair<int, int> &m : qAsConst(matches)) {
++        d->rows.append({m.second, false});
++    }
++    d->similarUnavailable = similarUnavailable;
++    endResetModel();
++    Q_EMIT listChanged();
++}
+diff --git a/plugins/dockers/textproperties/NovaFontListModel.h b/plugins/dockers/textproperties/NovaFontListModel.h
+new file mode 100644
+index 0000000..b9ba05a
+--- /dev/null
++++ b/plugins/dockers/textproperties/NovaFontListModel.h
+@@ -0,0 +1,121 @@
++/*
++ *  SPDX-FileCopyrightText: 2026 Krita Nova
++ *
++ *  SPDX-License-Identifier: GPL-2.0-or-later
++ */
++#ifndef NOVAFONTLISTMODEL_H
++#define NOVAFONTLISTMODEL_H
++
++#include <QAbstractListModel>
++#include <QScopedPointer>
++#include <QStringList>
++#include <QVariantMap>
++
++/**
++ * Krita Nova (patch 114): the list of the Photoshop-style font picker.
++ *
++ * Every installed font family once, filtered by what the user types
++ * (ignoring case and accents: "eras" finds "Éras"), by class (serif, sans
++ * serif, script ...), by favourites (stars), by variable fonts and by
++ * "similar to" a family. Without a search or filter the recently used
++ * families come first, in a section of their own.
++ *
++ * Favourites and recent families are kept in kritarc ([NovaFontPicker]) and
++ * shared by every picker. The class of a family is read from its OS/2 table
++ * (sFamilyClass and PANOSE) and its fixed pitch flag, else from its name, the
++ * first time a class filter or "similar fonts" needs it.
++ */
++class NovaFontListModel : public QAbstractListModel
++{
++    Q_OBJECT
++    /// What the user typed; empty for no search.
++    Q_PROPERTY(QString searchText READ searchText WRITE setSearchText NOTIFY filtersChanged)
++    /// A FontClass, or -1 for every class.
++    Q_PROPERTY(int fontClass READ fontClass WRITE setFontClass NOTIFY filtersChanged)
++    Q_PROPERTY(bool favouritesOnly READ favouritesOnly WRITE setFavouritesOnly NOTIFY filtersChanged)
++    Q_PROPERTY(bool variableOnly READ variableOnly WRITE setVariableOnly NOTIFY filtersChanged)
++    /// The family the list shows similar fonts to; empty for no such filter.
++    Q_PROPERTY(QString similarTo READ similarTo WRITE setSimilarTo NOTIFY filtersChanged)
++    /// Whether any search or filter narrows the list.
++    Q_PROPERTY(bool filtering READ filtering NOTIFY filtersChanged)
++    /// True when "similar fonts" is on but the family doesn't say what it looks like.
++    Q_PROPERTY(bool similarUnavailable READ similarUnavailable NOTIFY listChanged)
++    Q_PROPERTY(int count READ count NOTIFY listChanged)
++    /// The class names, in FontClass order (Photoshop's filter menu order).
++    Q_PROPERTY(QStringList classNames READ classNames CONSTANT)
++
++public:
++    enum FontClass {
++        Serif = 0,
++        SlabSerif,
++        SansSerif,
++        Script,
++        Monospace,
++        Handwritten,
++        Blackletter,
++        Decorative,
++        ClassCount
++    };
++    Q_ENUM(FontClass)
++
++    enum Roles {
++        NameRole = Qt::UserRole + 1, ///< the family name (the resource's name)
++        MetadataRole, ///< the resource's metadata (sample_svg, is_variable ...)
++        FavouriteRole, ///< bool
++        SectionRole, ///< "Recent" or "All Fonts"
++        IsVariableRole, ///< bool
++        IsColorRole, ///< bool
++        StyleCountRole, ///< int
++    };
++
++    explicit NovaFontListModel(QObject *parent = nullptr);
++    ~NovaFontListModel() override;
++
++    int rowCount(const QModelIndex &parent = QModelIndex()) const override;
++    QVariant data(const QModelIndex &index, int role) const override;
++    QHash<int, QByteArray> roleNames() const override;
++
++    QString searchText() const;
++    void setSearchText(const QString &text);
++    int fontClass() const;
++    void setFontClass(int fontClass);
++    bool favouritesOnly() const;
++    void setFavouritesOnly(bool on);
++    bool variableOnly() const;
++    void setVariableOnly(bool on);
++    QString similarTo() const;
++    void setSimilarTo(const QString &family);
++    bool filtering() const;
++    bool similarUnavailable() const;
++    int count() const;
++    QStringList classNames() const;
++
++    /// Whether the family is installed.
++    Q_INVOKABLE bool contains(const QString &family) const;
++    /// The row of a family, -1 if it isn't listed. Rows of the recent
++    /// section come last, so the family's place in the full list wins.
++    Q_INVOKABLE int rowOf(const QString &family) const;
++    Q_INVOKABLE QString nameAt(int row) const;
++    Q_INVOKABLE QVariantMap metadataOf(const QString &family) const;
++    Q_INVOKABLE bool isFavourite(const QString &family) const;
++    Q_INVOKABLE void toggleFavourite(const QString &family);
++    /// Put the family first in the recent families.
++    Q_INVOKABLE void markUsed(const QString &family);
++    /// Turn off the search and every filter.
++    Q_INVOKABLE void clearFilters();
++
++Q_SIGNALS:
++    void filtersChanged();
++    void listChanged();
++
++private Q_SLOTS:
++    void scheduleReload();
++    void reload();
++    void rebuild();
++
++private:
++    struct Private;
++    const QScopedPointer<Private> d;
++};
++
++#endif // NOVAFONTLISTMODEL_H
+diff --git a/plugins/dockers/textproperties/TextPropertiesPlugin.cpp b/plugins/dockers/textproperties/TextPropertiesPlugin.cpp
+index 35d13df..060297a 100644
+--- a/plugins/dockers/textproperties/TextPropertiesPlugin.cpp
++++ b/plugins/dockers/textproperties/TextPropertiesPlugin.cpp
+@@ -17,6 +17,7 @@
+ 
+ #include "TextPropertiesDock.h"
+ #include "NovaTextPanelDock.h"
++#include "NovaFontListModel.h"
+ #include <KoDockRegistry.h>
+ #include <QQmlEngine>
+ 
+@@ -43,6 +44,8 @@ K_PLUGIN_FACTORY_WITH_JSON(TextPropertiesPluginFactory, "krita_textproperties.js
+ 
+ KIS_DECLARE_STATIC_INITIALIZER {
+     qmlRegisterType<TextPropertiesCanvasObserver>("org.krita.flake.text", 1, 0, "TextPropertiesCanvasObserver");
++    // Krita Nova (patch 114): the font picker's list
++    qmlRegisterType<NovaFontListModel>("org.krita.flake.text", 1, 0, "NovaFontListModel");
+     qmlRegisterType<KoSvgTextPropertiesModel>("org.krita.flake.text", 1, 0, "KoSvgTextPropertiesModel");
+     qmlRegisterType<CssLengthPercentageModel>("org.krita.flake.text", 1, 0, "CssLengthPercentageModel");
+     qmlRegisterType<LineHeightModel>("org.krita.flake.text", 1, 0, "LineHeightModel");
+diff --git a/plugins/dockers/textproperties/qml/NovaCharacterPanel.qml b/plugins/dockers/textproperties/qml/NovaCharacterPanel.qml
+index acb0fcc..bd8658a 100644
+--- a/plugins/dockers/textproperties/qml/NovaCharacterPanel.qml
++++ b/plugins/dockers/textproperties/qml/NovaCharacterPanel.qml
+@@ -51,6 +51,29 @@ Control {
+         id: stylesModel;
+     }
+ 
++    // Krita Nova (patch 114): what the font picker asks for
++    function applyFamily(family) {
++        if (blockSignals || !props) return;
++        let families = props.fontFamilies.slice();
++        if (families.length > 0) {
++            families[0] = family;
++        } else {
++            families = [family];
++        }
++        props.fontFamilies = families;
++    }
++    function applyFamilyStyle(family, weight, width, styleMode, slant, axes) {
++        if (blockSignals || !props) return;
++        applyFamily(family);
++        props.fontWeight = weight;
++        props.fontWidth = width;
++        props.fontStyle.style = styleMode;
++        if (styleMode === CssFontStyleModel.StyleOblique) {
++            props.fontStyle.value = slant;
++        }
++        props.axisValues = axes;
++    }
++
+     function refreshFamilyAndStyle() {
+         if (!props) return;
+         blockSignals = true;
+@@ -65,12 +88,7 @@ Control {
+             families = para.fontFamilies;
+         }
+         if (families.length > 0) {
+-            let name = fontFunctions.wwsFontFamilyName(families[0]);
+-            if (name !== familyCmb.modelWrapper.resourceFilename) {
+-                familyCmb.modelWrapper.currentTag = 0;
+-                familyCmb.modelWrapper.currentIndex = -1;
+-            }
+-            familyCmb.resourceName = name;
++            familyCmb.currentFamily = fontFunctions.wwsFontFamilyName(families[0]);
+         }
+         stylesModel.setFromTextPropertiesModel(props);
+         styleCmb.currentIndex = stylesModel.rowForStyle(props.fontWeight, props.fontWidth,
+@@ -135,22 +153,16 @@ Control {
+             Item { height: 4; }
+ 
+             // ---- font family and style
+-            FontResourceDropdown {
++            NovaFontPicker {
+                 id: familyCmb;
+                 Layout.fillWidth: true;
++                Layout.preferredHeight: 26;
+                 Layout.leftMargin: 8;
+                 Layout.rightMargin: 8;
+                 locales: canvasObserver.locales;
+-                onActivated: {
+-                    if (root.blockSignals) return;
+-                    let families = root.props.fontFamilies.slice();
+-                    if (families.length > 0) {
+-                        families[0] = resourceName;
+-                    } else {
+-                        families = [resourceName];
+-                    }
+-                    root.props.fontFamilies = families;
+-                }
++                onActivated: (family) => root.applyFamily(family);
++                onStyleActivated: (family, weight, width, styleMode, slant, axes) =>
++                                  root.applyFamilyStyle(family, weight, width, styleMode, slant, axes);
+             }
+ 
+             SqueezedComboBox {
+diff --git a/plugins/dockers/textproperties/qml/NovaFontPicker.qml b/plugins/dockers/textproperties/qml/NovaFontPicker.qml
+new file mode 100644
+index 0000000..b1c50bd
+--- /dev/null
++++ b/plugins/dockers/textproperties/qml/NovaFontPicker.qml
+@@ -0,0 +1,586 @@
++/*
++ *  SPDX-FileCopyrightText: 2026 Krita Nova
++ *
++ *  SPDX-License-Identifier: GPL-2.0-or-later
++ */
++import QtQuick 2.15
++import QtQuick.Controls 2.15
++import QtQuick.Layouts 1.12
++import QtQuick.Window 2.15
++import org.krita.flake.text 1.0
++import org.krita.components 1.0 as Kis
++
++/**
++ * Krita Nova (patch 114): a font family picker like Photoshop's, modelled on
++ * PhotoCraft's.
++ *
++ * The field shows the text's family; a missing family is shown in italics
++ * with a warning mark. The list under it:
++ *  - a search field: type to filter, ignoring case and accents
++ *  - filters: class, favourites (stars), variable fonts, similar fonts
++ *  - each family by name, with a sample drawn in its own face
++ *  - recently used families first, in their own section
++ *  - a family with several styles opens to them (the arrow)
++ *  - a preview banner of the family under the pointer
++ *
++ * "activated(family)" asks for a family, "styleActivated(...)" for a family
++ * in one of its styles.
++ */
++Control {
++    id: picker;
++
++    /// The text's family, as the field shows it.
++    property string currentFamily: "";
++    property var locales: [];
++    // CSS generic families ("sans-serif") are never missing
++    readonly property var genericFamilies: ["serif", "sans-serif", "monospace", "cursive", "fantasy", "system-ui",
++        "ui-serif", "ui-sans-serif", "ui-monospace", "ui-rounded", "emoji", "math", "fangsong"];
++    readonly property bool missing: currentFamily !== "" && !fontModel.contains(currentFamily)
++                                    && genericFamilies.indexOf(currentFamily.toLowerCase()) < 0;
++
++    signal activated(string family);
++    signal styleActivated(string family, real weight, real width, int styleMode, real slant, var axes);
++
++    implicitWidth: 190;
++    implicitHeight: 26;
++    hoverEnabled: true;
++
++    Kis.ThemedControl {
++        id: palControl;
++    }
++    palette: palControl.palette;
++
++    Kis.FontFunctions {
++        id: fontFunctions;
++    }
++
++    NovaFontListModel {
++        id: fontModel;
++    }
++
++    /// The sample of a family's metadata in the locale of the text, else Latin.
++    function sampleOf(metadata) {
++        if (typeof metadata === "undefined" || metadata === null) return "";
++        let samples = fontFunctions.getMapFromQVariant(metadata.sample_svg);
++        let keys = Object.keys(samples);
++        if (keys.length === 0) return "";
++        for (const locale of picker.locales) {
++            let svg = samples[fontFunctions.sampleTagForQLocale(Qt.locale(locale))];
++            if (svg) return svg;
++        }
++        return samples["s_Latn"] ? samples["s_Latn"] : samples[keys[0]];
++    }
++
++    function isFullColor(metadata) {
++        if (typeof metadata === "undefined" || metadata === null) return false;
++        return metadata.color_bitmap === true || metadata.color_clrv0 === true
++                || metadata.color_clrv1 === true || metadata.color_svg === true;
++    }
++
++    function applyFamily(family) {
++        if (family === "") return;
++        fontModel.markUsed(family);
++        popup.close();
++        picker.activated(family);
++    }
++
++    function openPopup(typed) {
++        // below the field; wider than it, it opens towards the window's middle
++        const w = Math.max(picker.width, 320);
++        const p = picker.mapToItem(null, 0, 0);
++        const win = picker.Window.width > 0 ? picker.Window.width : w;
++        popup.width = w;
++        popup.x = (p.x + w <= win || p.x + picker.width - w < 0) ? 0 : picker.width - w;
++        if (typed !== undefined) {
++            fontModel.searchText = typed;
++        }
++        listView.currentIndex = -1;
++        popup.open();
++        searchField.text = fontModel.searchText;
++        searchField.cursorPosition = searchField.text.length;
++        // once the list's window shows (a window of its own inside dockers)
++        Qt.callLater(function() { searchField.forceActiveFocus(); });
++        listView.currentIndex = fontModel.filtering ? (fontModel.count > 0 ? 0 : -1)
++                                                    : fontModel.rowOf(picker.currentFamily);
++        if (listView.currentIndex >= 0) listView.positionViewAtIndex(listView.currentIndex, ListView.Center);
++    }
++
++    /// Return in the field: a whole family name applies, anything else searches.
++    function typedReturn(text) {
++        if (fontModel.contains(text)) {
++            applyFamily(text);
++        } else {
++            openPopup(text);
++        }
++    }
++
++    onCurrentFamilyChanged: if (!nameInput.activeFocus) nameInput.text = currentFamily;
++
++    // ---- the field
++    background: Rectangle {
++        implicitWidth: 190;
++        implicitHeight: 26;
++        radius: 4;
++        color: picker.palette.base;
++        border.width: 1;
++        border.color: (nameInput.activeFocus || popup.visible) ? picker.palette.highlight
++                      : picker.hovered ? Qt.darker(picker.palette.base, 1.45)
++                      : Qt.darker(picker.palette.base, 1.2);
++    }
++
++    contentItem: RowLayout {
++        spacing: 6;
++
++        Label {
++            // a missing family: Krita draws the text with a substitute
++            visible: picker.missing;
++            text: "⚠";
++            color: palControl.theme ? palControl.theme.window.neutralTextColor : "orange";
++            Layout.leftMargin: 6;
++            Layout.alignment: Qt.AlignVCenter;
++            ToolTip.text: i18nc("@info:tooltip", "This font is not installed. Krita shows the text in a substitute font.");
++            ToolTip.visible: missingHover.hovered;
++            ToolTip.delay: Qt.styleHints.mousePressAndHoldInterval;
++            HoverHandler {
++                id: missingHover;
++            }
++        }
++
++        TextInput {
++            id: nameInput;
++            Layout.fillWidth: true;
++            Layout.fillHeight: true;
++            Layout.leftMargin: picker.missing ? 0 : 7;
++            verticalAlignment: TextInput.AlignVCenter;
++            clip: true;
++            color: picker.palette.text;
++            selectionColor: picker.palette.highlight;
++            selectedTextColor: picker.palette.highlightedText;
++            font.italic: picker.missing;
++            readOnly: !picker.enabled;
++            selectByMouse: true;
++            text: picker.currentFamily;
++
++            onTextEdited: picker.openPopup(text);
++            onActiveFocusChanged: {
++                if (activeFocus) {
++                    selectAll();
++                } else {
++                    text = picker.currentFamily;
++                    cursorPosition = 0;
++                }
++            }
++            Keys.onDownPressed: picker.openPopup("");
++            Keys.onReturnPressed: picker.typedReturn(text);
++            Keys.onEnterPressed: picker.typedReturn(text);
++        }
++
++        Image {
++            id: chevron;
++            Layout.rightMargin: 6;
++            Layout.alignment: Qt.AlignVCenter;
++            source: "qrc:/nova_spin_down.svg";
++            sourceSize: Qt.size(8, 5);
++            opacity: picker.enabled ? 1.0 : 0.4;
++            MouseArea {
++                anchors.fill: parent;
++                anchors.margins: -8;
++                cursorShape: Qt.PointingHandCursor;
++                onClicked: popup.visible ? popup.close() : picker.openPopup("");
++            }
++        }
++    }
++
++    // ---- the list
++    Kis.PopupBase {
++        id: popup;
++        parent: picker;
++        y: picker.height + 2;
++        x: 0;
++        width: 320;
++        height: Math.min(480, Math.max(300, (picker.Window.height > 0 ? picker.Window.height : 480) - 80));
++        padding: 0;
++        palette: picker.palette;
++        closePolicy: Popup.CloseOnEscape | Popup.CloseOnPressOutsideParent;
++
++        contentItem: Rectangle {
++            id: popupBox;
++            color: picker.palette.window;
++            border.color: Qt.darker(picker.palette.window, 1.4);
++            border.width: 1;
++            radius: 4;
++
++            // the family under the pointer, else the highlighted one, for the banner
++            property string previewFamily: listView.hoveredFamily !== "" ? listView.hoveredFamily
++                                         : listView.currentIndex >= 0 ? fontModel.nameAt(listView.currentIndex)
++                                         : picker.currentFamily;
++
++            ColumnLayout {
++                anchors.fill: parent;
++                anchors.margins: 8;
++                spacing: 8;
++
++                // search field
++                TextField {
++                    id: searchField;
++                    Layout.fillWidth: true;
++                    Layout.preferredHeight: 26;
++                    leftPadding: 8;
++                    rightPadding: 8;
++                    placeholderText: i18nc("@info:placeholder", "Search fonts");
++                    onTextEdited: {
++                        fontModel.searchText = text;
++                        listView.currentIndex = fontModel.count > 0 ? 0 : -1;
++                        listView.positionViewAtBeginning();
++                    }
++                    Keys.onDownPressed: listView.moveHighlight(1);
++                    Keys.onUpPressed: listView.moveHighlight(-1);
++                    Keys.onPressed: (event) => {
++                        if (event.key === Qt.Key_PageDown) { listView.moveHighlight(8); event.accepted = true; }
++                        else if (event.key === Qt.Key_PageUp) { listView.moveHighlight(-8); event.accepted = true; }
++                    }
++                    Keys.onReturnPressed: picker.applyFamily(fontModel.nameAt(listView.currentIndex));
++                    Keys.onEnterPressed: picker.applyFamily(fontModel.nameAt(listView.currentIndex));
++                    Keys.onEscapePressed: popup.close();
++                }
++
++                // filters: class, favourites, variable fonts, similar fonts, clear
++                RowLayout {
++                    Layout.fillWidth: true;
++                    Layout.preferredHeight: 26;
++                    spacing: 4;
++
++                    ComboBox {
++                        id: classCmb;
++                        // the theme's chevron, as the panels' other combo boxes
++                        indicator: Image {
++                            source: "qrc:/nova_spin_down.svg";
++                            sourceSize: Qt.size(8, 5);
++                            width: 8;
++                            height: 5;
++                            x: parent.mirrored ? 6 : parent.width - width - 6;
++                            y: (parent.height - height) / 2;
++                            opacity: parent.enabled ? 1.0 : 0.4;
++                        }
++                        Layout.fillWidth: true;
++                        Layout.fillHeight: true;
++                        model: [i18nc("Font class filter", "All Classes")].concat(fontModel.classNames);
++                        currentIndex: fontModel.fontClass + 1;
++                        onActivated: (index) => {
++                            fontModel.fontClass = index - 1;
++                            currentIndex = Qt.binding(function() { return fontModel.fontClass + 1; });
++                        }
++                        ToolTip.text: i18nc("@info:tooltip", "Filter by class");
++                        ToolTip.visible: hovered;
++                        ToolTip.delay: Qt.styleHints.mousePressAndHoldInterval;
++                    }
++                    NovaToggle {
++                        Layout.fillWidth: false;
++                        Layout.preferredWidth: 30;
++                        Layout.fillHeight: true;
++                        text: "★";
++                        tip: i18nc("@info:tooltip", "Show favorite fonts");
++                        active: fontModel.favouritesOnly;
++                        onActivated: fontModel.favouritesOnly = !fontModel.favouritesOnly;
++                    }
++                    NovaToggle {
++                        Layout.fillWidth: false;
++                        Layout.preferredWidth: 30;
++                        Layout.fillHeight: true;
++                        icon.source: "qrc:///font-type-opentype-variable.svg";
++                        icon.color: palette.text;
++                        tip: i18nc("@info:tooltip", "Show variable fonts");
++                        active: fontModel.variableOnly;
++                        onActivated: fontModel.variableOnly = !fontModel.variableOnly;
++                    }
++                    NovaToggle {
++                        Layout.fillWidth: false;
++                        Layout.preferredWidth: 30;
++                        Layout.fillHeight: true;
++                        text: "≈";
++                        enabled: picker.currentFamily !== "";
++                        tip: fontModel.similarTo !== ""
++                             ? i18nc("@info:tooltip", "Clear similar fonts")
++                             : i18nc("@info:tooltip", "Show fonts similar to %1", picker.currentFamily);
++                        active: fontModel.similarTo !== "";
++                        onActivated: fontModel.similarTo = (fontModel.similarTo !== "") ? "" : picker.currentFamily;
++                    }
++                    NovaToggle {
++                        Layout.fillWidth: false;
++                        Layout.preferredWidth: 30;
++                        Layout.fillHeight: true;
++                        text: "✕";
++                        enabled: fontModel.filtering;
++                        tip: i18nc("@info:tooltip", "Clear the search and the filters");
++                        onActivated: {
++                            fontModel.clearFilters();
++                            searchField.text = "";
++                            listView.currentIndex = fontModel.rowOf(picker.currentFamily);
++                            if (listView.currentIndex >= 0) listView.positionViewAtIndex(listView.currentIndex, ListView.Center);
++                        }
++                    }
++                }
++
++                // the families
++                ListView {
++                    id: listView;
++                    Layout.fillWidth: true;
++                    Layout.fillHeight: true;
++                    clip: true;
++                    model: fontModel;
++                    currentIndex: -1;
++                    highlightMoveDuration: 0;
++                    boundsBehavior: Flickable.StopAtBounds;
++                    ScrollBar.vertical: ScrollBar {}
++
++                    property string hoveredFamily: "";
++                    /// the family whose styles show; one at a time
++                    property string expandedFamily: "";
++
++                    function moveHighlight(step) {
++                        if (count === 0) return;
++                        currentIndex = Math.max(0, Math.min(count - 1, currentIndex + step));
++                        positionViewAtIndex(currentIndex, ListView.Contain);
++                    }
++
++                    section.property: "section";
++                    section.criteria: ViewSection.FullString;
++                    section.delegate: Item {
++                        width: ListView.view.width;
++                        height: section !== "" ? 26 : 0;
++                        visible: section !== "";
++                        Label {
++                            anchors.left: parent.left;
++                            anchors.leftMargin: 4;
++                            anchors.bottom: parent.bottom;
++                            anchors.bottomMargin: 4;
++                            text: section;
++                            font.bold: true;
++                            opacity: 0.7;
++                        }
++                        Rectangle {
++                            anchors.left: parent.left;
++                            anchors.right: parent.right;
++                            anchors.bottom: parent.bottom;
++                            height: 1;
++                            color: Qt.darker(picker.palette.window, 1.3);
++                        }
++                    }
++
++                    delegate: Column {
++                        id: row;
++                        width: ListView.view.width;
++                        required property int index;
++                        required property string name;
++                        required property var metadata;
++                        required property bool favourite;
++                        required property bool isVariable;
++                        required property int styleCount;
++                        readonly property bool expanded: listView.expandedFamily === name && styleCount > 1;
++                        readonly property bool highlighted: ListView.isCurrentItem || familyHover.hovered;
++
++                        Rectangle {
++                            width: row.width;
++                            height: 36;
++                            radius: 3;
++                            color: row.highlighted ? Qt.rgba(picker.palette.highlight.r, picker.palette.highlight.g,
++                                                             picker.palette.highlight.b, 0.3)
++                                                   : "transparent";
++                            border.width: row.name === picker.currentFamily ? 1 : 0;
++                            border.color: picker.palette.highlight;
++
++                            HoverHandler {
++                                id: familyHover;
++                                onHoveredChanged: {
++                                    if (hovered) listView.hoveredFamily = row.name;
++                                    else if (listView.hoveredFamily === row.name) listView.hoveredFamily = "";
++                                }
++                            }
++                            // under the star and arrow buttons, which take their own clicks
++                            MouseArea {
++                                anchors.fill: parent;
++                                onClicked: picker.applyFamily(row.name);
++                                onDoubleClicked: picker.applyFamily(row.name);
++                            }
++
++                            RowLayout {
++                                anchors.fill: parent;
++                                anchors.leftMargin: 2;
++                                anchors.rightMargin: 8;
++                                spacing: 6;
++
++                                // star
++                                ToolButton {
++                                    Layout.preferredWidth: 24;
++                                    Layout.preferredHeight: 24;
++                                    Layout.alignment: Qt.AlignVCenter;
++                                    padding: 0;
++                                    text: row.favourite ? "★" : "☆";
++                                    opacity: row.favourite || row.highlighted ? 1.0 : 0.4;
++                                    onClicked: fontModel.toggleFavourite(row.name);
++                                    ToolTip.text: row.favourite ? i18nc("@info:tooltip", "Remove from favorites")
++                                                                : i18nc("@info:tooltip", "Add to favorites");
++                                    ToolTip.visible: hovered;
++                                    ToolTip.delay: Qt.styleHints.mousePressAndHoldInterval;
++                                }
++
++                                // open to the styles
++                                ToolButton {
++                                    Layout.preferredWidth: 16;
++                                    Layout.preferredHeight: 24;
++                                    Layout.alignment: Qt.AlignVCenter;
++                                    padding: 0;
++                                    enabled: row.styleCount > 1;
++                                    opacity: row.styleCount > 1 ? 1.0 : 0.0;
++                                    text: row.expanded ? "▾" : "▸";
++                                    onClicked: listView.expandedFamily = row.expanded ? "" : row.name;
++                                    ToolTip.text: i18ncp("@info:tooltip", "%1 style", "%1 styles", row.styleCount);
++                                    ToolTip.visible: hovered && row.styleCount > 1;
++                                    ToolTip.delay: Qt.styleHints.mousePressAndHoldInterval;
++                                }
++
++                                Label {
++                                    Layout.preferredWidth: (row.width - 24 - 16 - 8 - 4 * 6) * 0.45;
++                                    Layout.alignment: Qt.AlignVCenter;
++                                    text: row.name;
++                                    elide: Text.ElideRight;
++                                    color: picker.palette.text;
++                                }
++
++                                Image {
++                                    Layout.preferredWidth: 12;
++                                    Layout.preferredHeight: 12;
++                                    Layout.alignment: Qt.AlignVCenter;
++                                    visible: row.isVariable;
++                                    source: "qrc:///font-type-opentype-variable.svg";
++                                    sourceSize: Qt.size(12, 12);
++                                    opacity: 0.7;
++                                }
++
++                                // the sample, in the family's own face
++                                Kis.KoShapeQtQuickLabel {
++                                    Layout.fillWidth: true;
++                                    Layout.preferredHeight: 22;
++                                    Layout.alignment: Qt.AlignVCenter;
++                                    scalingType: Kis.KoShapeQtQuickLabel.FitHeight;
++                                    alignment: Qt.AlignLeft | Qt.AlignVCenter;
++                                    svgData: picker.sampleOf(row.metadata);
++                                    foregroundColor: picker.palette.text;
++                                    fullColor: picker.isFullColor(row.metadata);
++                                    padding: 0;
++                                }
++                            }
++                        }
++
++                        // the family's styles
++                        Loader {
++                            active: row.expanded;
++                            visible: active;
++                            width: row.width;
++                            sourceComponent: Column {
++                                width: row.width;
++                                FontStyleModel {
++                                    id: rowStyles;
++                                    Component.onCompleted: setFamily(row.name);
++                                }
++                                Repeater {
++                                    model: rowStyles;
++                                    delegate: Rectangle {
++                                        id: styleRow;
++                                        required property int index;
++                                        required property string display;
++                                        width: row.width;
++                                        height: 28;
++                                        radius: 3;
++                                        color: styleHover.hovered ? Qt.rgba(picker.palette.highlight.r, picker.palette.highlight.g,
++                                                                           picker.palette.highlight.b, 0.3)
++                                                                  : "transparent";
++                                        Label {
++                                            anchors.left: parent.left;
++                                            anchors.leftMargin: 2 + 24 + 16 + 2 * 6; // under the family name
++                                            anchors.right: parent.right;
++                                            anchors.rightMargin: 8;
++                                            anchors.verticalCenter: parent.verticalCenter;
++                                            text: styleRow.display;
++                                            elide: Text.ElideRight;
++                                            color: picker.palette.text;
++                                        }
++                                        HoverHandler {
++                                            id: styleHover;
++                                        }
++                                        MouseArea {
++                                            anchors.fill: parent;
++                                            onClicked: {
++                                                const family = row.name;
++                                                const weight = rowStyles.weightValue(styleRow.index);
++                                                const width = rowStyles.widthValue(styleRow.index);
++                                                const mode = rowStyles.styleModeValue(styleRow.index);
++                                                const slant = rowStyles.slantValue(styleRow.index);
++                                                const axes = rowStyles.axesValues(styleRow.index);
++                                                fontModel.markUsed(family);
++                                                popup.close();
++                                                picker.styleActivated(family, weight, width, mode, slant, axes);
++                                            }
++                                        }
++                                    }
++                                }
++                            }
++                        }
++                    }
++
++                    Label {
++                        anchors.centerIn: parent;
++                        width: parent.width - 16;
++                        horizontalAlignment: Text.AlignHCenter;
++                        wrapMode: Text.WordWrap;
++                        visible: listView.count === 0 || fontModel.similarUnavailable;
++                        opacity: 0.7;
++                        text: fontModel.similarUnavailable
++                              ? i18nc("@info", "No similar fonts: the current font doesn't say what it looks like.")
++                              : i18nc("@info", "No fonts match.");
++                    }
++                }
++
++                // preview banner
++                Rectangle {
++                    Layout.fillWidth: true;
++                    Layout.preferredHeight: 64;
++                    radius: 4;
++                    color: picker.palette.base;
++                    border.width: 1;
++                    border.color: Qt.darker(picker.palette.base, 1.2);
++                    visible: popupBox.previewFamily !== "";
++
++                    Label {
++                        id: bannerName;
++                        anchors.left: parent.left;
++                        anchors.top: parent.top;
++                        anchors.leftMargin: 8;
++                        anchors.topMargin: 4;
++                        anchors.right: parent.right;
++                        anchors.rightMargin: 8;
++                        text: popupBox.previewFamily;
++                        elide: Text.ElideRight;
++                        font.pointSize: Math.max(6, picker.font.pointSize - 1);
++                        opacity: 0.7;
++                    }
++                    Kis.KoShapeQtQuickLabel {
++                        anchors.left: parent.left;
++                        anchors.right: parent.right;
++                        anchors.top: bannerName.bottom;
++                        anchors.bottom: parent.bottom;
++                        anchors.leftMargin: 8;
++                        anchors.rightMargin: 8;
++                        anchors.bottomMargin: 6;
++                        scalingType: Kis.KoShapeQtQuickLabel.FitHeight;
++                        alignment: Qt.AlignLeft | Qt.AlignVCenter;
++                        svgData: picker.sampleOf(fontModel.metadataOf(popupBox.previewFamily));
++                        foregroundColor: picker.palette.text;
++                        fullColor: picker.isFullColor(fontModel.metadataOf(popupBox.previewFamily));
++                        padding: 0;
++                    }
++                }
++            }
++        }
++    }
++}
+diff --git a/plugins/dockers/textproperties/qml/NovaTextOptionsBar.qml b/plugins/dockers/textproperties/qml/NovaTextOptionsBar.qml
+index 8be6e4b..1afe1d3 100644
+--- a/plugins/dockers/textproperties/qml/NovaTextOptionsBar.qml
++++ b/plugins/dockers/textproperties/qml/NovaTextOptionsBar.qml
+@@ -52,6 +52,29 @@ Flow {
+         id: stylesModel;
+     }
+ 
++    // Krita Nova (patch 114): what the font picker asks for
++    function applyFamily(family) {
++        if (blockSignals || !props) return;
++        let families = props.fontFamilies.slice();
++        if (families.length > 0) {
++            families[0] = family;
++        } else {
++            families = [family];
++        }
++        props.fontFamilies = families;
++    }
++    function applyFamilyStyle(family, weight, width, styleMode, slant, axes) {
++        if (blockSignals || !props) return;
++        applyFamily(family);
++        props.fontWeight = weight;
++        props.fontWidth = width;
++        props.fontStyle.style = styleMode;
++        if (styleMode === CssFontStyleModel.StyleOblique) {
++            props.fontStyle.value = slant;
++        }
++        props.axisValues = axes;
++    }
++
+     function refreshFamilyAndStyle() {
+         if (!props) return;
+         blockSignals = true;
+@@ -66,12 +89,7 @@ Flow {
+             families = para.fontFamilies;
+         }
+         if (families.length > 0) {
+-            let name = fontFunctions.wwsFontFamilyName(families[0]);
+-            if (name !== familyCmb.modelWrapper.resourceFilename) {
+-                familyCmb.modelWrapper.currentTag = 0;
+-                familyCmb.modelWrapper.currentIndex = -1;
+-            }
+-            familyCmb.resourceName = name;
++            familyCmb.currentFamily = fontFunctions.wwsFontFamilyName(families[0]);
+         }
+         stylesModel.setFromTextPropertiesModel(props);
+         styleCmb.currentIndex = stylesModel.rowForStyle(props.fontWeight, props.fontWidth,
+@@ -112,23 +130,16 @@ Flow {
+     Item { // Krita Nova: centred on the row, whatever the control does
+         width: familyCmb.width;
+         height: root.rowHeight;
+-        FontResourceDropdown {
++        NovaFontPicker {
+             id: familyCmb;
+             anchors.verticalCenter: parent.verticalCenter;
+             width: 190;
+             height: root.rowHeight;
+             locales: canvasObserver ? canvasObserver.locales : [];
+             enabled: root.props !== null;
+-            onActivated: {
+-                if (root.blockSignals || !root.props) return;
+-                let families = root.props.fontFamilies.slice();
+-                if (families.length > 0) {
+-                    families[0] = resourceName;
+-                } else {
+-                    families = [resourceName];
+-                }
+-                root.props.fontFamilies = families;
+-            }
++            onActivated: (family) => root.applyFamily(family);
++            onStyleActivated: (family, weight, width, styleMode, slant, axes) =>
++                              root.applyFamilyStyle(family, weight, width, styleMode, slant, axes);
+         }
+     }
+ 
+diff --git a/plugins/dockers/textproperties/textproperties.qrc b/plugins/dockers/textproperties/textproperties.qrc
+index 69acb98..cd9719b 100644
+--- a/plugins/dockers/textproperties/textproperties.qrc
++++ b/plugins/dockers/textproperties/textproperties.qrc
+@@ -68,5 +68,6 @@
+         <file alias="NovaLeadingField.qml">qml/NovaLeadingField.qml</file>
+         <file alias="NovaToggle.qml">qml/NovaToggle.qml</file>
+         <file alias="NovaTextOptionsBar.qml">qml/NovaTextOptionsBar.qml</file>
++        <file alias="NovaFontPicker.qml">qml/NovaFontPicker.qml</file>
+     </qresource>
+ </RCC>
