@@ -866,7 +866,7 @@ index 35d13df..060297a 100644
      qmlRegisterType<CssLengthPercentageModel>("org.krita.flake.text", 1, 0, "CssLengthPercentageModel");
      qmlRegisterType<LineHeightModel>("org.krita.flake.text", 1, 0, "LineHeightModel");
 diff --git a/plugins/dockers/textproperties/qml/NovaCharacterPanel.qml b/plugins/dockers/textproperties/qml/NovaCharacterPanel.qml
-index acb0fcc..bd8658a 100644
+index acb0fcc..fba1607 100644
 --- a/plugins/dockers/textproperties/qml/NovaCharacterPanel.qml
 +++ b/plugins/dockers/textproperties/qml/NovaCharacterPanel.qml
 @@ -51,6 +51,29 @@ Control {
@@ -913,7 +913,29 @@ index acb0fcc..bd8658a 100644
          }
          stylesModel.setFromTextPropertiesModel(props);
          styleCmb.currentIndex = stylesModel.rowForStyle(props.fontWeight, props.fontWidth,
-@@ -135,22 +153,16 @@ Control {
+@@ -112,13 +130,20 @@ Control {
+     }
+ 
+     // Krita Nova: width the rows get inside the 8 px side margins
+-    readonly property real rowWidth: scroll.availableWidth - 16;
++    readonly property real rowWidth: Math.max(0, scroll.availableWidth - 16);
+     // below this the two field columns become one
+     readonly property bool narrow: rowWidth < 384;
+     // how many 32 px glyph buttons (4 px apart) fit on one row, at most "count"
+     function toggleColumns(count) {
+         return Math.max(1, Math.min(count, Math.floor((rowWidth + 4) / 36)));
+     }
++    // the width of the fields: two to a row (10 px apart), one when narrow
++    readonly property real fieldWidth: narrow ? rowWidth : Math.floor((rowWidth - 10) / 2);
++    // the width of each glyph button of a row of "count", 4 px apart
++    function toggleWidth(count) {
++        const columns = toggleColumns(count);
++        return Math.max(0, Math.floor((rowWidth - 4 * (columns - 1)) / columns));
++    }
+ 
+     ScrollView {
+         id: scroll;
+@@ -135,22 +160,16 @@ Control {
              Item { height: 4; }
  
              // ---- font family and style
@@ -941,6 +963,252 @@ index acb0fcc..bd8658a 100644
              }
  
              SqueezedComboBox {
+@@ -179,17 +198,17 @@ Control {
+             }
+ 
+             // ---- size | leading,  kerning | tracking,  baseline shift | color
+-            GridLayout {
+-                columns: root.narrow ? 1 : 2;
+-                columnSpacing: 12;
+-                rowSpacing: 8;
+-                Layout.fillWidth: true;
++            Flow {
++                // Krita Nova: two fields a row, one when the docker is narrow (a Flow:
++                // a GridLayout whose column count changes left its items overlapping)
++                Layout.preferredWidth: root.rowWidth;
+                 Layout.leftMargin: 8;
+                 Layout.rightMargin: 8;
++                spacing: 10;
+ 
+                 NovaLengthField {
+-                    Layout.fillWidth: true;
+-                    Layout.preferredHeight: 26;
++                    width: root.fieldWidth;
++                    height: 26;
+                     symbol: "tT";
+                     toolTipText: i18nc("@info:tooltip", "Font size");
+                     textProperties: root.props;
+@@ -200,15 +219,15 @@ Control {
+                 }
+ 
+                 NovaLeadingField {
+-                    Layout.fillWidth: true;
+-                    Layout.preferredHeight: 26;
++                    width: root.fieldWidth;
++                    height: 26;
+                     textProperties: root.props;
+                     dpi: root.dpi;
+                 }
+ 
+                 RowLayout {
+-                    Layout.fillWidth: true;
+-                    Layout.preferredHeight: 26;
++                    width: root.fieldWidth;
++                    height: 26;
+                     spacing: 6;
+                     Label {
+                         text: "V/A";
+@@ -243,8 +262,8 @@ Control {
+                 }
+ 
+                 NovaLengthField {
+-                    Layout.fillWidth: true;
+-                    Layout.preferredHeight: 26;
++                    width: root.fieldWidth;
++                    height: 26;
+                     symbol: "VA";
+                     toolTipText: i18nc("@info:tooltip", "Tracking (letter spacing)");
+                     textProperties: root.props;
+@@ -258,8 +277,8 @@ Control {
+                 }
+ 
+                 NovaLengthField {
+-                    Layout.fillWidth: true;
+-                    Layout.preferredHeight: 26;
++                    width: root.fieldWidth;
++                    height: 26;
+                     symbol: "Aª";
+                     toolTipText: i18nc("@info:tooltip", "Baseline shift");
+                     textProperties: root.props;
+@@ -274,8 +293,8 @@ Control {
+                 }
+ 
+                 RowLayout {
+-                    Layout.fillWidth: true;
+-                    Layout.preferredHeight: 26;
++                    width: root.fieldWidth;
++                    height: 26;
+                     spacing: 6;
+                     // the same 24 px symbol column as the other fields
+                     Label {
+@@ -308,16 +327,16 @@ Control {
+             }
+ 
+             // ---- faux bold, faux italic, all caps, small caps, super, sub, underline, strikethrough
+-            // Krita Nova: the buttons wrap onto more rows when the docker is narrow
+-            GridLayout {
+-                Layout.fillWidth: true;
++            Flow {
++                // Krita Nova: the buttons wrap onto more rows when the docker is narrow
++                Layout.preferredWidth: root.rowWidth;
+                 Layout.leftMargin: 8;
+                 Layout.rightMargin: 8;
+-                columnSpacing: 4;
+-                rowSpacing: 4;
+-                columns: root.toggleColumns(8);
++                spacing: 4;
+ 
+                 NovaToggle {
++                    width: root.toggleWidth(8);
++                    height: 26;
+                     text: "T";
+                     font.bold: true;
+                     tip: i18nc("@info:tooltip", "Bold");
+@@ -325,6 +344,8 @@ Control {
+                     onActivated: root.props.fontWeight = root.props.fontWeight >= 600 ? 400 : 700;
+                 }
+                 NovaToggle {
++                    width: root.toggleWidth(8);
++                    height: 26;
+                     text: "T";
+                     italicGlyph: true;
+                     tip: i18nc("@info:tooltip", "Italic");
+@@ -333,6 +354,8 @@ Control {
+                                  ? CssFontStyleModel.StyleNormal : CssFontStyleModel.StyleItalic;
+                 }
+                 NovaToggle {
++                    width: root.toggleWidth(8);
++                    height: 26;
+                     text: "TT";
+                     tip: i18nc("@info:tooltip", "All caps");
+                     active: root.props ? root.props.textTransform.capitals === KoSvgText.TextTransformUppercase : false;
+@@ -341,6 +364,8 @@ Control {
+                                  ? KoSvgText.TextTransformNone : KoSvgText.TextTransformUppercase;
+                 }
+                 NovaToggle {
++                    width: root.toggleWidth(8);
++                    height: 26;
+                     text: "Tᴛ";
+                     tip: i18nc("@info:tooltip", "Small caps");
+                     active: root.props ? root.props.fontVariantCaps === KoSvgText.CapsSmall : false;
+@@ -348,6 +373,8 @@ Control {
+                                  ? KoSvgText.CapsNormal : KoSvgText.CapsSmall;
+                 }
+                 NovaToggle {
++                    width: root.toggleWidth(8);
++                    height: 26;
+                     text: "T¹";
+                     tip: i18nc("@info:tooltip", "Superscript");
+                     active: root.props ? root.props.baselineShiftMode === KoSvgText.ShiftSuper : false;
+@@ -355,6 +382,8 @@ Control {
+                                  ? KoSvgText.ShiftNone : KoSvgText.ShiftSuper;
+                 }
+                 NovaToggle {
++                    width: root.toggleWidth(8);
++                    height: 26;
+                     text: "T₁";
+                     tip: i18nc("@info:tooltip", "Subscript");
+                     active: root.props ? root.props.baselineShiftMode === KoSvgText.ShiftSub : false;
+@@ -362,6 +391,8 @@ Control {
+                                  ? KoSvgText.ShiftNone : KoSvgText.ShiftSub;
+                 }
+                 NovaToggle {
++                    width: root.toggleWidth(8);
++                    height: 26;
+                     text: "T";
+                     underlineGlyph: true;
+                     tip: i18nc("@info:tooltip", "Underline");
+@@ -369,6 +400,8 @@ Control {
+                     onActivated: root.props.textDecorationUnderline = !root.props.textDecorationUnderline;
+                 }
+                 NovaToggle {
++                    width: root.toggleWidth(8);
++                    height: 26;
+                     text: "T";
+                     strikeGlyph: true;
+                     tip: i18nc("@info:tooltip", "Strikethrough");
+@@ -378,28 +411,32 @@ Control {
+             }
+ 
+             // ---- OpenType: ligatures, discretionary, historical, swash, stylistic, titling, ordinals, fractions
+-            // Krita Nova: the buttons wrap onto more rows when the docker is narrow
+-            GridLayout {
+-                Layout.fillWidth: true;
++            Flow {
++                // Krita Nova: the buttons wrap onto more rows when the docker is narrow
++                Layout.preferredWidth: root.rowWidth;
+                 Layout.leftMargin: 8;
+                 Layout.rightMargin: 8;
+-                columnSpacing: 4;
+-                rowSpacing: 4;
+-                columns: root.toggleColumns(8);
++                spacing: 4;
+ 
+                 NovaToggle {
++                    width: root.toggleWidth(8);
++                    height: 26;
+                     text: "fi";
+                     tip: i18nc("@info:tooltip", "Standard ligatures");
+                     active: root.props ? root.props.fontVariantLigatures.commonLigatures : false;
+                     onActivated: root.props.fontVariantLigatures.commonLigatures = !root.props.fontVariantLigatures.commonLigatures;
+                 }
+                 NovaToggle {
++                    width: root.toggleWidth(8);
++                    height: 26;
+                     text: "st";
+                     tip: i18nc("@info:tooltip", "Discretionary ligatures");
+                     active: root.props ? root.props.fontVariantLigatures.discretionaryLigatures : false;
+                     onActivated: root.props.fontVariantLigatures.discretionaryLigatures = !root.props.fontVariantLigatures.discretionaryLigatures;
+                 }
+                 NovaToggle {
++                    width: root.toggleWidth(8);
++                    height: 26;
+                     text: "ct";
+                     italicGlyph: true;
+                     tip: i18nc("@info:tooltip", "Historical ligatures");
+@@ -407,6 +444,8 @@ Control {
+                     onActivated: root.props.fontVariantLigatures.historicalLigatures = !root.props.fontVariantLigatures.historicalLigatures;
+                 }
+                 NovaToggle {
++                    width: root.toggleWidth(8);
++                    height: 26;
+                     text: "A";
+                     italicGlyph: true;
+                     tip: i18nc("@info:tooltip", "Swash");
+@@ -414,12 +453,16 @@ Control {
+                     onActivated: root.toggleFeature("swsh");
+                 }
+                 NovaToggle {
++                    width: root.toggleWidth(8);
++                    height: 26;
+                     text: "aa";
+                     tip: i18nc("@info:tooltip", "Stylistic alternates");
+                     active: root.featureOn("salt");
+                     onActivated: root.toggleFeature("salt");
+                 }
+                 NovaToggle {
++                    width: root.toggleWidth(8);
++                    height: 26;
+                     text: "T";
+                     tip: i18nc("@info:tooltip", "Titling alternates");
+                     active: root.props ? root.props.fontVariantCaps === KoSvgText.CapsTitling : false;
+@@ -427,12 +470,16 @@ Control {
+                                  ? KoSvgText.CapsNormal : KoSvgText.CapsTitling;
+                 }
+                 NovaToggle {
++                    width: root.toggleWidth(8);
++                    height: 26;
+                     text: "1ˢᵗ";
+                     tip: i18nc("@info:tooltip", "Ordinals");
+                     active: root.props ? root.props.fontVariantNumeric.ordinals : false;
+                     onActivated: root.props.fontVariantNumeric.ordinals = !root.props.fontVariantNumeric.ordinals;
+                 }
+                 NovaToggle {
++                    width: root.toggleWidth(8);
++                    height: 26;
+                     text: "½";
+                     tip: i18nc("@info:tooltip", "Fractions");
+                     active: root.props ? root.props.fontVariantNumeric.fractions === KoSvgText.NumericFractionsDiagonal : false;
 diff --git a/plugins/dockers/textproperties/qml/NovaFontPicker.qml b/plugins/dockers/textproperties/qml/NovaFontPicker.qml
 new file mode 100644
 index 0000000..b1c50bd
@@ -1533,6 +1801,143 @@ index 0000000..b1c50bd
 +        }
 +    }
 +}
+diff --git a/plugins/dockers/textproperties/qml/NovaParagraphPanel.qml b/plugins/dockers/textproperties/qml/NovaParagraphPanel.qml
+index a44689e..c2acdcd 100644
+--- a/plugins/dockers/textproperties/qml/NovaParagraphPanel.qml
++++ b/plugins/dockers/textproperties/qml/NovaParagraphPanel.qml
+@@ -101,13 +101,20 @@ Control {
+     property int alignment: currentAlignment();
+ 
+     // Krita Nova: width the rows get inside the 8 px side margins
+-    readonly property real rowWidth: scroll.availableWidth - 16;
++    readonly property real rowWidth: Math.max(0, scroll.availableWidth - 16);
+     // below this the two field columns become one
+     readonly property bool narrow: rowWidth < 384;
+     // how many 32 px glyph buttons (4 px apart) fit on one row, at most "count"
+     function toggleColumns(count) {
+         return Math.max(1, Math.min(count, Math.floor((rowWidth + 4) / 36)));
+     }
++    // the width of the fields: two to a row (10 px apart), one when narrow
++    readonly property real fieldWidth: narrow ? rowWidth : Math.floor((rowWidth - 10) / 2);
++    // the width of each glyph button of a row of "count", 4 px apart
++    function toggleWidth(count) {
++        const columns = toggleColumns(count);
++        return Math.max(0, Math.floor((rowWidth - 4 * (columns - 1)) / columns));
++    }
+ 
+     ScrollView {
+         id: scroll;
+@@ -124,16 +131,16 @@ Control {
+             Item { height: 4; }
+ 
+             // ---- alignment and justification
+-            // Krita Nova: the buttons wrap onto more rows when the docker is narrow
+-            GridLayout {
+-                Layout.fillWidth: true;
++            Flow {
++                // Krita Nova: the buttons wrap onto more rows when the docker is narrow
++                Layout.preferredWidth: root.rowWidth;
+                 Layout.leftMargin: 8;
+                 Layout.rightMargin: 8;
+-                columnSpacing: 4;
+-                rowSpacing: 4;
+-                columns: root.toggleColumns(7);
++                spacing: 4;
+ 
+                 NovaToggle {
++                    width: root.toggleWidth(7);
++                    height: 26;
+                     icon.source: "qrc:///16_light_format-justify-left.svg";
+                     icon.color: palette.text;
+                     tip: i18nc("@info:tooltip", "Align left");
+@@ -141,6 +148,8 @@ Control {
+                     onActivated: root.setAlignment(root.alignLeft);
+                 }
+                 NovaToggle {
++                    width: root.toggleWidth(7);
++                    height: 26;
+                     icon.source: "qrc:///16_light_format-justify-center.svg";
+                     icon.color: palette.text;
+                     tip: i18nc("@info:tooltip", "Center");
+@@ -148,6 +157,8 @@ Control {
+                     onActivated: root.setAlignment(root.alignCenter);
+                 }
+                 NovaToggle {
++                    width: root.toggleWidth(7);
++                    height: 26;
+                     icon.source: "qrc:///16_light_format-justify-right.svg";
+                     icon.color: palette.text;
+                     tip: i18nc("@info:tooltip", "Align right");
+@@ -155,6 +166,8 @@ Control {
+                     onActivated: root.setAlignment(root.alignRight);
+                 }
+                 NovaToggle {
++                    width: root.toggleWidth(7);
++                    height: 26;
+                     icon.source: "qrc:///16_light_format-justify-fill.svg";
+                     icon.color: palette.text;
+                     text: "←";
+@@ -164,6 +177,8 @@ Control {
+                     onActivated: root.setAlignment(root.justifyLeft);
+                 }
+                 NovaToggle {
++                    width: root.toggleWidth(7);
++                    height: 26;
+                     icon.source: "qrc:///16_light_format-justify-fill.svg";
+                     icon.color: palette.text;
+                     text: "↔";
+@@ -173,6 +188,8 @@ Control {
+                     onActivated: root.setAlignment(root.justifyCenter);
+                 }
+                 NovaToggle {
++                    width: root.toggleWidth(7);
++                    height: 26;
+                     icon.source: "qrc:///16_light_format-justify-fill.svg";
+                     icon.color: palette.text;
+                     text: "→";
+@@ -182,6 +199,8 @@ Control {
+                     onActivated: root.setAlignment(root.justifyRight);
+                 }
+                 NovaToggle {
++                    width: root.toggleWidth(7);
++                    height: 26;
+                     icon.source: "qrc:///16_light_format-justify-fill.svg";
+                     icon.color: palette.text;
+                     text: "⇿";
+@@ -226,17 +245,17 @@ Control {
+             }
+ 
+             // ---- indent
+-            GridLayout {
+-                columns: root.narrow ? 1 : 2;
+-                columnSpacing: 12;
+-                rowSpacing: 8;
+-                Layout.fillWidth: true;
++            Flow {
++                // Krita Nova: two fields a row, one when the docker is narrow (a Flow:
++                // a GridLayout whose column count changes left its items overlapping)
++                Layout.preferredWidth: root.rowWidth;
+                 Layout.leftMargin: 8;
+                 Layout.rightMargin: 8;
++                spacing: 10;
+ 
+                 NovaLengthField {
+-                    Layout.fillWidth: true;
+-                    Layout.preferredHeight: 26;
++                    width: root.fieldWidth;
++                    height: 26;
+                     symbol: "¶→";
+                     toolTipText: i18nc("@info:tooltip", "Indent first line");
+                     textProperties: root.props;
+@@ -249,6 +268,8 @@ Control {
+                     allowPercentage: true;
+                 }
+                 CheckBox {
++                    width: root.fieldWidth;
++                    height: 26;
+                     text: i18nc("@option:check", "Hanging");
+                     checked: root.props ? root.props.textIndent.hanging : false;
+                     ToolTip.text: i18nc("@info:tooltip", "Indent every line but the first");
 diff --git a/plugins/dockers/textproperties/qml/NovaTextOptionsBar.qml b/plugins/dockers/textproperties/qml/NovaTextOptionsBar.qml
 index 8be6e4b..1afe1d3 100644
 --- a/plugins/dockers/textproperties/qml/NovaTextOptionsBar.qml
