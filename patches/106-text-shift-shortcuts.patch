@@ -12,11 +12,47 @@ when no canvas input shortcut was running, and a held Shift can count as
 one. It now always passes ShortcutOverride to the tool proxy first; the
 tool proxy still only accepts it while a text is being edited.
 
+Qt sends the shortcut check (ShortcutOverride) to the widget with the
+keyboard focus, which while typing need not be the canvas, so the check in
+KisInputManager::eventFilter was not enough (Shift+M still opened the
+selector). An application-wide event filter now passes every
+ShortcutOverride to the tool proxy first; the tool proxy still accepts it
+only while the active tool is typing a text and the key has no modifier or
+only Shift.
+
 diff --git a/libs/ui/input/kis_input_manager.cpp b/libs/ui/input/kis_input_manager.cpp
-index 6dfd2fd..67a58d7 100644
+index 6dfd2fd..5c3ca2a 100644
 --- a/libs/ui/input/kis_input_manager.cpp
 +++ b/libs/ui/input/kis_input_manager.cpp
-@@ -193,6 +193,16 @@ bool KisInputManager::eventFilter(QObject* object, QEvent* event)
+@@ -77,6 +77,27 @@ KisInputManager::KisInputManager(QObject *parent, KoToolManager *toolManager)
+     QApplication::instance()->
+             installEventFilter(new Private::ProximityNotifier(d, this));
+ 
++    // Krita Nova (patch 106): the same for shortcut checks that never reach
++    // the canvas - Qt asks the widget that has the keyboard focus, and while
++    // a text is being typed that need not be the canvas (Shift+M still opened
++    // the MyPaint shade selector). Every ShortcutOverride in the application
++    // goes past the tool proxy first; it accepts one only while the active
++    // tool is typing a text and the key has no modifier or only Shift.
++    {
++        struct TextModeShortcutBlocker : public QObject {
++            TextModeShortcutBlocker(KisInputManager::Private *_d, QObject *parent)
++                : QObject(parent), d(_d) {}
++            bool eventFilter(QObject *, QEvent *event) override {
++                if (event->type() == QEvent::ShortcutOverride && d->toolProxy) {
++                    d->toolProxy->processEvent(event);
++                }
++                return false;
++            }
++            KisInputManager::Private *d;
++        };
++        QApplication::instance()->installEventFilter(new TextModeShortcutBlocker(d, this));
++    }
++
+     // on macos global Monitor listen to keypresses when krita is not in focus
+     // and local monitor listen presses when krita is in focus.
+ #ifdef Q_OS_MACOS
+@@ -193,6 +214,16 @@ bool KisInputManager::eventFilter(QObject* object, QEvent* event)
  
      if (d->eventEater.eventFilter(object, event)) return false;
  
