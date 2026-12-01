@@ -20,11 +20,33 @@ ShortcutOverride to the tool proxy first; the tool proxy still accepts it
 only while the active tool is typing a text and the key has no modifier or
 only Shift.
 
+The tool's own text-mode flag was not always set while typing: single-key
+tool shortcuts (B, E, M...) still switched tools mid-word. Whether a text is
+being edited is now also read from the canvas - the Text tool is active
+and a text shape is selected - and then:
+- keys with no modifier or only Shift that belong to typing (characters,
+  Escape, Tab, Backspace, Return, Delete, Insert, the arrows, Home, End,
+  Page Up / Down) never trigger a shortcut; Ctrl and Alt shortcuts still do;
+- the canvas input actions (Space to pan, single-key actions) are off, as
+  in the tool's text mode, and come back when the editing ends.
+
 diff --git a/libs/ui/input/kis_input_manager.cpp b/libs/ui/input/kis_input_manager.cpp
-index 6dfd2fd..5c3ca2a 100644
+index 6dfd2fd..921a7ac 100644
 --- a/libs/ui/input/kis_input_manager.cpp
 +++ b/libs/ui/input/kis_input_manager.cpp
-@@ -77,6 +77,27 @@ KisInputManager::KisInputManager(QObject *parent, KoToolManager *toolManager)
+@@ -17,6 +17,11 @@
+ 
+ #include <KoToolManager.h>
+ #include <KoPointerEvent.h>
++#include <KoSelectedShapesProxy.h>
++#include <KoSelection.h>
++#include <KoShape.h>
++#include <KoToolBase.h>
++#include <KoSvgTextShape.h>
+ 
+ #include "kis_tool_proxy.h"
+ 
+@@ -77,6 +82,91 @@ KisInputManager::KisInputManager(QObject *parent, KoToolManager *toolManager)
      QApplication::instance()->
              installEventFilter(new Private::ProximityNotifier(d, this));
  
@@ -38,9 +60,73 @@ index 6dfd2fd..5c3ca2a 100644
 +        struct TextModeShortcutBlocker : public QObject {
 +            TextModeShortcutBlocker(KisInputManager::Private *_d, QObject *parent)
 +                : QObject(parent), d(_d) {}
++
++            // the Text tool is active and a text is selected for editing:
++            // decided from the canvas itself, as the tool's own "text mode"
++            // flag was not always set while typing (letters switched tools)
++            bool editingText() const {
++                if (!d->canvas || !d->toolManager) return false;
++                if (d->toolManager->activeToolId() != QLatin1String("SvgTextTool")) return false;
++                KoSelectedShapesProxy *proxy = d->canvas->selectedShapesProxy();
++                KoSelection *selection = proxy ? proxy->selection() : nullptr;
++                if (!selection) return false;
++                Q_FOREACH (KoShape *shape, selection->selectedEditableShapes()) {
++                    if (dynamic_cast<KoSvgTextShape *>(shape)) return true;
++                }
++                return false;
++            }
++
++            // keys that belong to the text while typing: characters, and the
++            // keys that move, delete, break lines or end the editing
++            static bool isTypingKey(const QKeyEvent *ke) {
++                const int key = ke->key();
++                if (key < Qt::Key_Escape) return true;
++                switch (key) {
++                case Qt::Key_Escape: case Qt::Key_Tab: case Qt::Key_Backtab:
++                case Qt::Key_Backspace: case Qt::Key_Return: case Qt::Key_Enter:
++                case Qt::Key_Insert: case Qt::Key_Delete:
++                case Qt::Key_Home: case Qt::Key_End: case Qt::Key_PageUp: case Qt::Key_PageDown:
++                case Qt::Key_Left: case Qt::Key_Up: case Qt::Key_Right: case Qt::Key_Down:
++                    return true;
++                default:
++                    return false;
++                }
++            }
++
++            void syncCanvasActions(bool editing) {
++                // the canvas input actions (Space to pan, single-key actions)
++                // are off while a text is edited, as in the tool's text mode
++                if (editing && !d->forwardAllEventsToTool) {
++                    d->forwardAllEventsToTool = true;
++                    d->matcher.suppressAllKeyboardActions(true);
++                    d->novaForcedTextMode = true;
++                } else if (!editing && d->novaForcedTextMode) {
++                    d->novaForcedTextMode = false;
++                    KoToolBase *tool = d->canvas
++                        ? d->toolManager->toolById(d->canvas, d->toolManager->activeToolId()) : nullptr;
++                    const bool textMode = tool && tool->isInTextMode();
++                    d->forwardAllEventsToTool = textMode;
++                    d->matcher.suppressAllKeyboardActions(textMode);
++                }
++            }
++
 +            bool eventFilter(QObject *, QEvent *event) override {
-+                if (event->type() == QEvent::ShortcutOverride && d->toolProxy) {
-+                    d->toolProxy->processEvent(event);
++                if (event->type() == QEvent::ShortcutOverride) {
++                    if (d->toolProxy) {
++                        d->toolProxy->processEvent(event);
++                    }
++                    const bool editing = editingText();
++                    syncCanvasActions(editing);
++                    if (editing && !event->isAccepted()) {
++                        QKeyEvent *ke = static_cast<QKeyEvent *>(event);
++                        const Qt::KeyboardModifiers mods =
++                            ke->modifiers() & ~(Qt::KeypadModifier | Qt::GroupSwitchModifier);
++                        // a tool letter (B, E, M...) or Shift + one types it;
++                        // Ctrl and Alt shortcuts (undo, copy, ...) still work
++                        if ((mods == Qt::NoModifier || mods == Qt::ShiftModifier) && isTypingKey(ke)) {
++                            event->accept();
++                        }
++                    }
 +                }
 +                return false;
 +            }
@@ -52,7 +138,7 @@ index 6dfd2fd..5c3ca2a 100644
      // on macos global Monitor listen to keypresses when krita is not in focus
      // and local monitor listen presses when krita is in focus.
  #ifdef Q_OS_MACOS
-@@ -193,6 +214,16 @@ bool KisInputManager::eventFilter(QObject* object, QEvent* event)
+@@ -193,6 +283,16 @@ bool KisInputManager::eventFilter(QObject* object, QEvent* event)
  
      if (d->eventEater.eventFilter(object, event)) return false;
  
@@ -69,3 +155,16 @@ index 6dfd2fd..5c3ca2a 100644
      if (!d->matcher.hasRunningShortcut()) {
  
          int savedPriorityEventFilterSeqNo = d->priorityEventFilterSeqNo;
+diff --git a/libs/ui/input/kis_input_manager_p.h b/libs/ui/input/kis_input_manager_p.h
+index 482c36b..8cbb1fb 100644
+--- a/libs/ui/input/kis_input_manager_p.h
++++ b/libs/ui/input/kis_input_manager_p.h
+@@ -47,6 +47,8 @@ public:
+     QPointer<KisToolProxy> toolProxy;
+ 
+     bool forwardAllEventsToTool = false;
++    /// Krita Nova (patch 106): forwarding forced on while a text is edited
++    bool novaForcedTextMode = false;
+ 
+     KisShortcutMatcher matcher;
+ 
