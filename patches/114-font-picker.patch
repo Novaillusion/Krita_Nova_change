@@ -84,7 +84,7 @@ index 3cfd16c..7ce2e40 100644
      QModelIndex index(int row, int column, const QModelIndex &parent = QModelIndex()) const override;
 diff --git a/plugins/dockers/textproperties/NovaFontListModel.cpp b/plugins/dockers/textproperties/NovaFontListModel.cpp
 new file mode 100644
-index 0000000..8d226b3
+index 0000000..47d80da
 --- /dev/null
 +++ b/plugins/dockers/textproperties/NovaFontListModel.cpp
 @@ -0,0 +1,629 @@
@@ -269,7 +269,7 @@ index 0000000..8d226b3
 +    info.families = QStringList(family);
 +    const std::vector<FT_FaceSP> faces =
 +        KoFontRegistry::instance()->facesForCSSValues(lengths, info, QString(), 72, 72, true);
-+    if (!faces.empty() && faces.front()) {
++    if (!faces.empty() && faces.front().data()) {
 +        FT_Face face = faces.front().data();
 +        int familyClass = 0;
 +        TT_OS2 *os2 = static_cast<TT_OS2 *>(FT_Get_Sfnt_Table(face, FT_SFNT_OS2));
