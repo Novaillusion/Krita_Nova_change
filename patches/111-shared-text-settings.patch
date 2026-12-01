@@ -1,0 +1,168 @@
+Krita Nova 111 - one shared set of text settings for every text panel
+
+The Text Properties docker, the Character and Paragraph panels (patch 36)
+and the Text tool's options bar (patch 37) each had their own
+TextPropertiesCanvasObserver: their own copy of the text's and the
+selection's properties, passed on to the others through the canvas
+resources. A copy that had not caught up yet could send an old value back
+over a new one (fonts jumping back, patch 105), and four copies did the
+same work four times.
+
+There is now one observer for the whole application
+(TextPropertiesCanvasObserver::shared()); every panel and the options bar
+show and edit the same two models, so they cannot disagree. As it serves
+every window, it follows the resource provider of the window whose canvas
+is active (set from setViewManager() and setCanvas(), each only once per
+provider), keeps the provider in a QPointer, and unsetCanvas() no longer
+clears the canvas: every panel calls it when the view changes, possibly
+after another one already set the new canvas.
+
+diff --git a/plugins/dockers/textproperties/NovaTextPanelDock.cpp b/plugins/dockers/textproperties/NovaTextPanelDock.cpp
+index 36c3af5..fd003b0 100644
+--- a/plugins/dockers/textproperties/NovaTextPanelDock.cpp
++++ b/plugins/dockers/textproperties/NovaTextPanelDock.cpp
+@@ -25,7 +25,7 @@
+ 
+ NovaTextPanelDock::NovaTextPanelDock(const QString &title, const QString &qmlSource, const QString &observerName)
+     : QDockWidget(title)
+-    , m_observer(new TextPropertiesCanvasObserver(this))
++    , m_observer(TextPropertiesCanvasObserver::shared())
+     , m_observerName(observerName)
+ {
+     m_quickWidget = new KisQQuickWidget(this);
+diff --git a/plugins/dockers/textproperties/TextPropertiesCanvasObserver.cpp b/plugins/dockers/textproperties/TextPropertiesCanvasObserver.cpp
+index dc9de85..93a0085 100644
+--- a/plugins/dockers/textproperties/TextPropertiesCanvasObserver.cpp
++++ b/plugins/dockers/textproperties/TextPropertiesCanvasObserver.cpp
+@@ -16,6 +16,7 @@
+ 
+ #include <lager/state.hpp>
+ #include <QApplication>
++#include <QPointer>
+ 
+ #include "TextPropertyConfigDialog.h"
+ #include "CssStylePresetEditDialog.h"
+@@ -33,7 +34,7 @@ struct TextPropertiesCanvasObserver::Private {
+ 
+     KoSvgTextPropertiesModel *textModel {new KoSvgTextPropertiesModel()};
+     KoSvgTextPropertiesModel *characterModel {new KoSvgTextPropertiesModel()};
+-    KisCanvasResourceProvider *provider{nullptr};
++    QPointer<KisCanvasResourceProvider> provider; // Krita Nova (patch 111): may outlive a window
+     TextPropertyConfigModel *textPropertyConfigModel {nullptr};
+     qreal currentDpi{72.0};
+     QStringList locales;
+@@ -70,14 +71,38 @@ TextPropertiesCanvasObserver::~TextPropertiesCanvasObserver()
+ 
+ }
+ 
++TextPropertiesCanvasObserver *TextPropertiesCanvasObserver::shared()
++{
++    // Krita Nova (patch 111): one for the whole application, deleted with it
++    static QPointer<TextPropertiesCanvasObserver> instance;
++    if (!instance) {
++        instance = new TextPropertiesCanvasObserver(qApp);
++    }
++    return instance;
++}
++
+ void TextPropertiesCanvasObserver::setViewManager(KisViewManager *kisview)
+ {
+-    d->provider = kisview->canvasResourceProvider();
++    // every panel calls this with its window; the first one sets it up
++    if (kisview) {
++        setProvider(kisview->canvasResourceProvider());
++    }
++}
++
++void TextPropertiesCanvasObserver::setProvider(KisCanvasResourceProvider *provider)
++{
++    if (!provider || d->provider == provider) {
++        return;
++    }
++    if (d->provider) {
++        disconnect(d->provider, nullptr, this, nullptr);
++    }
++    d->provider = provider;
+     if (d->provider) {
+         connect(d->provider, SIGNAL(sigTextPropertiesChanged()),
+-                this, SLOT(slotCanvasTextPropertiesChanged()));
++                this, SLOT(slotCanvasTextPropertiesChanged()), Qt::UniqueConnection);
+         connect(d->provider, SIGNAL(sigCharacterPropertiesChanged()),
+-                this, SLOT(slotCanvasCharacterPropertiesChanged()));
++                this, SLOT(slotCanvasCharacterPropertiesChanged()), Qt::UniqueConnection);
+ 
+         // This initializes the docker to an empty entry;
+         KoSvgTextPropertyData textData;
+@@ -104,6 +129,10 @@ void TextPropertiesCanvasObserver::setCanvas(KoCanvasBase *canvas)
+     KIS_ASSERT(canvas);
+ 
+     m_canvas = dynamic_cast<KisCanvas2*>(canvas);
++    // Krita Nova (patch 111): the shared observer follows the active window
++    if (m_canvas && m_canvas->viewManager()) {
++        setProvider(m_canvas->viewManager()->canvasResourceProvider());
++    }
+     if (m_canvas && m_canvas->currentImage()) {
+         d->currentDpi = m_canvas->currentImage()->xRes() * 72.0;
+         Q_EMIT dpiChanged();
+@@ -112,7 +141,9 @@ void TextPropertiesCanvasObserver::setCanvas(KoCanvasBase *canvas)
+ 
+ void TextPropertiesCanvasObserver::unsetCanvas()
+ {
+-    m_canvas = 0;
++    // Krita Nova (patch 111): every panel calls this when the view changes,
++    // possibly after another has already set the new canvas; the canvas is
++    // only kept for its resolution, and m_canvas follows it if it is deleted
+ }
+ 
+ qreal TextPropertiesCanvasObserver::dpi() const
+diff --git a/plugins/dockers/textproperties/TextPropertiesCanvasObserver.h b/plugins/dockers/textproperties/TextPropertiesCanvasObserver.h
+index 7a3c4be..b7ba434 100644
+--- a/plugins/dockers/textproperties/TextPropertiesCanvasObserver.h
++++ b/plugins/dockers/textproperties/TextPropertiesCanvasObserver.h
+@@ -25,6 +25,7 @@
+  * properties between qml and cpp. Given that the rootobject only exists when
+  * the qml successfully loads, this should require way less checks.
+  */
++class KisCanvasResourceProvider;
+ class TextPropertiesCanvasObserver : public QObject, public KisMainwindowObserver
+ {
+     Q_OBJECT
+@@ -46,6 +47,15 @@ public:
+     ~TextPropertiesCanvasObserver();
+ 
+     QString observerName() override { return "TextPropertiesCanvasObserver"; }
++    /**
++     * Krita Nova (patch 111): the one observer every text panel shares (Text
++     * Properties, the Character and Paragraph panels, the Text tool's options
++     * bar), so they all show and edit the same two models. Before, each panel
++     * had its own copy that passed changes on to the others, and a stale copy
++     * could write an old value back over a new one.
++     */
++    static TextPropertiesCanvasObserver *shared();
++
+     void setViewManager(KisViewManager *kisview) override;
+     void setCanvas(KoCanvasBase *canvas) override;
+     void unsetCanvas() override;
+@@ -79,6 +89,9 @@ Q_SIGNALS:
+     void characterPropertiesChanged();
+     void hasFocusChanged();
+ private:
++    /// Krita Nova (patch 111): follow the resource provider of the window
++    /// whose canvas is active (the shared observer serves every window)
++    void setProvider(KisCanvasResourceProvider *provider);
+     struct Private;
+     const QScopedPointer<Private> d;
+     QPointer<KisCanvas2> m_canvas;
+diff --git a/plugins/dockers/textproperties/TextPropertiesDock.cpp b/plugins/dockers/textproperties/TextPropertiesDock.cpp
+index a81522a..4d0aa11 100644
+--- a/plugins/dockers/textproperties/TextPropertiesDock.cpp
++++ b/plugins/dockers/textproperties/TextPropertiesDock.cpp
+@@ -26,7 +26,7 @@
+ struct TextPropertiesDock::Private
+ {
+     Private(QObject *parent = nullptr)
+-        : canvasObserver(new TextPropertiesCanvasObserver(parent)) {
++        : canvasObserver(TextPropertiesCanvasObserver::shared()) {
+ 
+     }
+     TextPropertiesCanvasObserver *canvasObserver{nullptr};
