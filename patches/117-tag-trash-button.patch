@@ -18,13 +18,14 @@ does not pick the tag; they highlight under the pointer.
 
 The list keeps the combo box's own item drawing (its delegate is wrapped
 and set on the list itself: QComboBox::setItemDelegate() deletes the old
-delegate). An event filter on the list's viewport takes the clicks on the
-buttons; it is put first again each time the list opens.
+delegate). While the list is open an application event filter takes the
+mouse and pen clicks on the buttons, before the list's own handlers (which
+pick the tag and close the list).
 diff --git a/libs/resourcewidgets/KisTagChooserWidget.cpp b/libs/resourcewidgets/KisTagChooserWidget.cpp
-index 44ab92b..40e6622 100644
+index 44ab92b..b4c1eb9 100644
 --- a/libs/resourcewidgets/KisTagChooserWidget.cpp
 +++ b/libs/resourcewidgets/KisTagChooserWidget.cpp
-@@ -29,6 +29,240 @@
+@@ -29,6 +29,284 @@
  
  #include "KisTagToolButton.h"
  #include <KisTagResourceModel.h>
@@ -34,6 +35,8 @@ index 44ab92b..40e6622 100644
 +
 +#include <QAbstractItemView>
 +#include <QMouseEvent>
++#include <QTabletEvent>
++#include <QApplication>
 +#include <QPainter>
 +#include <QPointer>
 +#include <QPushButton>
@@ -191,36 +194,36 @@ index 44ab92b..40e6622 100644
 +protected:
 +    bool eventFilter(QObject *watched, QEvent *event) override
 +    {
++        // installed on the application while the list is open, so it comes
++        // before every handler of the list; only the list's own events count
++        if (watched != m_view->viewport()) {
++            return false;
++        }
++        QPoint pos;
++        enum { Move, Press, Release, Other } phase = Other;
++        bool leftButton = false;
 +        switch (event->type()) {
 +        case QEvent::MouseMove:
 +        case QEvent::MouseButtonPress:
 +        case QEvent::MouseButtonRelease:
 +        case QEvent::MouseButtonDblClick: {
 +            QMouseEvent *mouse = static_cast<QMouseEvent *>(event);
-+            const QModelIndex index = m_view->indexAt(mouse->pos());
-+            int button = NoButton;
-+            if (index.isValid()) {
-+                const NovaTagButtons b = m_buttons(index);
-+                const QRect row = m_view->visualRect(index);
-+                if (b.trash && novaTrashRect(row).adjusted(-3, -4, 3, 4).contains(mouse->pos())) {
-+                    button = TrashButton;
-+                } else if (b.star && novaStarRect(row).adjusted(-3, -4, 3, 4).contains(mouse->pos())) {
-+                    button = StarButton;
-+                }
-+            }
-+            const int row = button != NoButton ? index.row() : -1;
-+            if (row != m_delegate->hoveredRow || button != m_delegate->hoveredButton) {
-+                m_delegate->hoveredRow = row;
-+                m_delegate->hoveredButton = button;
-+                m_view->viewport()->update();
-+            }
-+            if (button == NoButton || event->type() == QEvent::MouseMove) {
-+                return false;
-+            }
-+            if (event->type() == QEvent::MouseButtonRelease && mouse->button() == Qt::LeftButton) {
-+                m_clicked(index, button);
-+            }
-+            return true; // the list must not pick the tag
++            pos = mouse->pos();
++            phase = event->type() == QEvent::MouseMove ? Move
++                  : event->type() == QEvent::MouseButtonRelease ? Release : Press;
++            leftButton = mouse->button() == Qt::LeftButton;
++            break;
++        }
++        // a pen: taken before Qt turns it into mouse events
++        case QEvent::TabletMove:
++        case QEvent::TabletPress:
++        case QEvent::TabletRelease: {
++            QTabletEvent *tablet = static_cast<QTabletEvent *>(event);
++            pos = tablet->pos();
++            phase = event->type() == QEvent::TabletMove ? Move
++                  : event->type() == QEvent::TabletRelease ? Release : Press;
++            leftButton = true;
++            break;
 +        }
 +        case QEvent::Leave:
 +            if (m_delegate->hoveredRow >= 0) {
@@ -230,8 +233,34 @@ index 44ab92b..40e6622 100644
 +            }
 +            return false;
 +        default:
-+            return QObject::eventFilter(watched, event);
++            return false;
 +        }
++
++        const QModelIndex index = m_view->indexAt(pos);
++        int button = NoButton;
++        if (index.isValid()) {
++            const NovaTagButtons b = m_buttons(index);
++            const QRect row = m_view->visualRect(index);
++            if (b.trash && novaTrashRect(row).adjusted(-3, -4, 3, 4).contains(pos)) {
++                button = TrashButton;
++            } else if (b.star && novaStarRect(row).adjusted(-3, -4, 3, 4).contains(pos)) {
++                button = StarButton;
++            }
++        }
++        const int row = button != NoButton ? index.row() : -1;
++        if (row != m_delegate->hoveredRow || button != m_delegate->hoveredButton) {
++            m_delegate->hoveredRow = row;
++            m_delegate->hoveredButton = button;
++            m_view->viewport()->update();
++        }
++        if (button == NoButton || phase == Move) {
++            return false;
++        }
++        event->accept();
++        if (phase == Release && leftButton) {
++            m_clicked(index, button);
++        }
++        return true; // the list must not pick the tag
 +    }
 +
 +private:
@@ -250,13 +279,29 @@ index 44ab92b..40e6622 100644
 +    using QComboBox::QComboBox;
 +    QPointer<QObject> trashFilter;
 +
++    // while the list is open its button filter watches the whole application:
++    // an application filter comes before the list's own handlers and filters
 +    void showPopup() override
 +    {
 +        QComboBox::showPopup();
++        if (trashFilter && view()->isVisible()) {
++            qApp->removeEventFilter(trashFilter);
++            qApp->installEventFilter(trashFilter);
++        }
++    }
++
++    void hidePopup() override
++    {
 +        if (trashFilter) {
-+            QWidget *viewport = view()->viewport();
-+            viewport->removeEventFilter(trashFilter);
-+            viewport->installEventFilter(trashFilter); // the last one runs first
++            qApp->removeEventFilter(trashFilter);
++        }
++        QComboBox::hidePopup();
++    }
++
++    ~NovaTagComboBox() override
++    {
++        if (trashFilter) {
++            qApp->removeEventFilter(trashFilter);
 +        }
 +    }
 +};
@@ -265,7 +310,7 @@ index 44ab92b..40e6622 100644
  
  class Q_DECL_HIDDEN KisTagChooserWidget::Private
  {
-@@ -47,7 +281,8 @@ KisTagChooserWidget::KisTagChooserWidget(KisTagModel *model, QString resourceTyp
+@@ -47,7 +325,8 @@ KisTagChooserWidget::KisTagChooserWidget(KisTagModel *model, QString resourceTyp
  {
      d->resourceType = resourceType;
  
@@ -275,12 +320,12 @@ index 44ab92b..40e6622 100644
      d->comboBox->setToolTip(i18n("Tag"));
      d->comboBox->setSizePolicy(QSizePolicy::Policy::Expanding , QSizePolicy::Policy::Fixed);
  
-@@ -65,6 +300,43 @@ KisTagChooserWidget::KisTagChooserWidget(KisTagModel *model, QString resourceTyp
+@@ -65,6 +344,42 @@ KisTagChooserWidget::KisTagChooserWidget(KisTagModel *model, QString resourceTyp
      d->allTagsModel.reset(new KisTagModel(resourceType));
      d->allTagsModel->setTagFilter(KisTagModel::ShowAllTags);
  
-+    // Krita Nova (patch 117): a trash button on each tag of the list; its
-+    // filter is put first again whenever the list opens (NovaTagComboBox)
++    // Krita Nova (patch 117): star and trash buttons on each tag of the list;
++    // their filter watches the application while the list is open (NovaTagComboBox)
 +    {
 +        QAbstractItemView *view = d->comboBox->view();
 +        NovaButtonsFn buttons = [this](const QModelIndex &index) {
@@ -312,14 +357,13 @@ index 44ab92b..40e6622 100644
 +                // after the list has closed
 +                QTimer::singleShot(0, this, [this, tag]() { novaAskDeleteTag(tag); });
 +            });
-+        view->viewport()->installEventFilter(filter);
-+        novaComboBox->trashFilter = filter;
++        novaComboBox->trashFilter = filter; // on the application while the list is open
 +    }
 +
      QGridLayout* comboLayout = new QGridLayout(this);
  
      comboLayout->addWidget(d->comboBox, 0, 0);
-@@ -121,6 +393,102 @@ void KisTagChooserWidget::tagToolDeleteCurrentTag()
+@@ -121,6 +436,102 @@ void KisTagChooserWidget::tagToolDeleteCurrentTag()
      }
  }
  
