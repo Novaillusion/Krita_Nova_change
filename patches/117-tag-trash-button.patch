@@ -20,12 +20,15 @@ The list keeps the combo box's own item drawing (its delegate is wrapped
 and set on the list itself: QComboBox::setItemDelegate() deletes the old
 delegate). While the list is open an application event filter takes the
 mouse and pen clicks on the buttons, before the list's own handlers (which
-pick the tag and close the list).
+pick the tag and close the list). As a fallback, when the list itself
+picks a row within half a second of closing and the pointer is over that
+row's star or trash, the choice is undone and the button acts instead
+(also for the row that was already chosen, through activated()).
 diff --git a/libs/resourcewidgets/KisTagChooserWidget.cpp b/libs/resourcewidgets/KisTagChooserWidget.cpp
-index 44ab92b..b4c1eb9 100644
+index 44ab92b..1239af9 100644
 --- a/libs/resourcewidgets/KisTagChooserWidget.cpp
 +++ b/libs/resourcewidgets/KisTagChooserWidget.cpp
-@@ -29,6 +29,284 @@
+@@ -29,6 +29,292 @@
  
  #include "KisTagToolButton.h"
  #include <KisTagResourceModel.h>
@@ -42,6 +45,9 @@ index 44ab92b..b4c1eb9 100644
 +#include <QPushButton>
 +#include <QStyledItemDelegate>
 +#include <QTimer>
++#include <QSignalBlocker>
++#include <QElapsedTimer>
++#include <QCursor>
 +
 +#include <functional>
 +
@@ -295,8 +301,13 @@ index 44ab92b..b4c1eb9 100644
 +        if (trashFilter) {
 +            qApp->removeEventFilter(trashFilter);
 +        }
++        hiddenAt.start();
 +        QComboBox::hidePopup();
 +    }
++
++    /// when the list last closed: a click on a button closes it too, when the
++    /// filter did not get to the click first
++    QElapsedTimer hiddenAt;
 +
 +    ~NovaTagComboBox() override
 +    {
@@ -310,7 +321,15 @@ index 44ab92b..b4c1eb9 100644
  
  class Q_DECL_HIDDEN KisTagChooserWidget::Private
  {
-@@ -47,7 +325,8 @@ KisTagChooserWidget::KisTagChooserWidget(KisTagModel *model, QString resourceTyp
+@@ -39,6 +325,7 @@ public:
+     KisTagSP cachedTag;
+     QString resourceType;
+     QScopedPointer<KisTagModel> allTagsModel;
++    KisTagSP novaLastTag; ///< Krita Nova (patch 117): the tag chosen before
+ };
+ 
+ KisTagChooserWidget::KisTagChooserWidget(KisTagModel *model, QString resourceType, QWidget* parent)
+@@ -47,7 +334,8 @@ KisTagChooserWidget::KisTagChooserWidget(KisTagModel *model, QString resourceTyp
  {
      d->resourceType = resourceType;
  
@@ -320,7 +339,7 @@ index 44ab92b..b4c1eb9 100644
      d->comboBox->setToolTip(i18n("Tag"));
      d->comboBox->setSizePolicy(QSizePolicy::Policy::Expanding , QSizePolicy::Policy::Fixed);
  
-@@ -65,6 +344,42 @@ KisTagChooserWidget::KisTagChooserWidget(KisTagModel *model, QString resourceTyp
+@@ -65,6 +353,42 @@ KisTagChooserWidget::KisTagChooserWidget(KisTagModel *model, QString resourceTyp
      d->allTagsModel.reset(new KisTagModel(resourceType));
      d->allTagsModel->setTagFilter(KisTagModel::ShowAllTags);
  
@@ -363,7 +382,16 @@ index 44ab92b..b4c1eb9 100644
      QGridLayout* comboLayout = new QGridLayout(this);
  
      comboLayout->addWidget(d->comboBox, 0, 0);
-@@ -121,6 +436,102 @@ void KisTagChooserWidget::tagToolDeleteCurrentTag()
+@@ -78,6 +402,8 @@ KisTagChooserWidget::KisTagChooserWidget(KisTagModel *model, QString resourceTyp
+     comboLayout->setColumnStretch(0, 3);
+     this->setEnabled(true);
+ 
++    connect(d->comboBox, QOverload<int>::of(&QComboBox::activated),
++            this, [this](int row) { novaTagActivated(row); });
+     connect(d->comboBox, SIGNAL(currentIndexChanged(int)),
+             this, SLOT(tagChanged(int)));
+ 
+@@ -121,8 +447,171 @@ void KisTagChooserWidget::tagToolDeleteCurrentTag()
      }
  }
  
@@ -463,14 +491,83 @@ index 44ab92b..b4c1eb9 100644
 +    d->model->sort(KisAllTagsModel::Name);
 +}
 +
++int KisTagChooserWidget::novaButtonClickedOn(int row) const
++{
++    // Krita Nova (patch 117): did the click that closed the list land on the
++    // row's star or trash? (when the list picked the row itself)
++    NovaTagComboBox *combo = dynamic_cast<NovaTagComboBox *>(d->comboBox);
++    if (!combo || !combo->hiddenAt.isValid() || combo->hiddenAt.elapsed() > 500 || row < 0) {
++        return NoButton;
++    }
++    QAbstractItemView *view = d->comboBox->view();
++    const QModelIndex index = d->model->index(row, 0);
++    KisTagSP tag = d->model->tagForIndex(index);
++    if (!tag || tag->id() < 0) {
++        return NoButton;
++    }
++    const QPoint pos = view->viewport()->mapFromGlobal(QCursor::pos());
++    const QRect rowRect = view->visualRect(index);
++    if (!rowRect.adjusted(0, -2, 0, 2).contains(pos)) {
++        return NoButton;
++    }
++    if (novaTagIsDeletable(tag) && novaTrashRect(rowRect).adjusted(-3, -4, 3, 4).contains(pos)) {
++        return TrashButton;
++    }
++    if (d->resourceType == ResourceType::PaintOpPresets
++            && novaStarRect(rowRect).adjusted(-3, -4, 3, 4).contains(pos)) {
++        return StarButton;
++    }
++    return NoButton;
++}
++
++void KisTagChooserWidget::novaButtonClicked(int row, int button)
++{
++    KisTagSP tag = d->model->tagForIndex(d->model->index(row, 0));
++    if (!tag) return;
++    if (button == StarButton) {
++        novaSetFavouriteTag(tag);
++        // open the list again, showing the new star
++        QTimer::singleShot(0, this, [this]() { d->comboBox->showPopup(); });
++    } else if (button == TrashButton) {
++        QTimer::singleShot(0, this, [this, tag]() { novaAskDeleteTag(tag); });
++    }
++}
++
++void KisTagChooserWidget::novaTagActivated(int row)
++{
++    // the row that was already chosen: no currentIndexChanged
++    KisTagSP tag = d->model->tagForIndex(d->model->index(row, 0));
++    if (tag && d->novaLastTag && tag->id() == d->novaLastTag->id()) {
++        const int button = novaButtonClickedOn(row);
++        if (button != NoButton) {
++            novaButtonClicked(row, button);
++        }
++    }
++}
++
  void KisTagChooserWidget::tagChanged(int tagIndex)
  {
++    // Krita Nova (patch 117): a click on a star or trash is not a choice
++    const int novaButton = novaButtonClickedOn(tagIndex);
++    if (novaButton != NoButton) {
++        {
++            QSignalBlocker blocker(d->comboBox);
++            const QModelIndex previous = d->novaLastTag ? d->model->indexForTag(d->novaLastTag) : QModelIndex();
++            d->comboBox->setCurrentIndex(previous.isValid() ? previous.row() : 0);
++        }
++        novaButtonClicked(tagIndex, novaButton);
++        return;
++    }
++    d->novaLastTag = tagIndex >= 0 ? d->model->tagForIndex(d->model->index(tagIndex, 0)) : KisTagSP();
++
      if (tagIndex >= 0) {
+         KisTagSP tag = currentlySelectedTag();
+         d->tagToolButton->setCurrentTag(tag);
 diff --git a/libs/resourcewidgets/KisTagChooserWidget.h b/libs/resourcewidgets/KisTagChooserWidget.h
-index 009c177..08d7ebc 100644
+index 009c177..73adee9 100644
 --- a/libs/resourcewidgets/KisTagChooserWidget.h
 +++ b/libs/resourcewidgets/KisTagChooserWidget.h
-@@ -119,6 +119,15 @@ private:
+@@ -119,6 +119,20 @@ private:
  
      QMessageBox::ButtonRole overwriteTagDialog(KisTagChooserWidget* parent, bool undelete);
  
@@ -480,6 +577,11 @@ index 009c177..08d7ebc 100644
 +    bool novaTagIsFavourite(KisTagSP tag) const;
 +    /// Krita Nova (patch 117): make the tag the pop-up palette's
 +    void novaSetFavouriteTag(KisTagSP tag);
++    /// Krita Nova (patch 117): the star or trash the click that closed the list
++    /// landed on (0 none, 1 star, 2 trash)
++    int novaButtonClickedOn(int row) const;
++    void novaButtonClicked(int row, int button);
++    void novaTagActivated(int row);
 +    /// Krita Nova (patch 117): ask to delete the tag or deactivate its resources
 +    void novaAskDeleteTag(KisTagSP tag);
 +
