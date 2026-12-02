@@ -17,10 +17,10 @@ The list keeps the combo box's own item drawing (its delegate is wrapped);
 an event filter on the list's viewport, installed after the combo box's
 own, takes the clicks on the button.
 diff --git a/libs/resourcewidgets/KisTagChooserWidget.cpp b/libs/resourcewidgets/KisTagChooserWidget.cpp
-index 44ab92b..f25af9f 100644
+index 44ab92b..820b640 100644
 --- a/libs/resourcewidgets/KisTagChooserWidget.cpp
 +++ b/libs/resourcewidgets/KisTagChooserWidget.cpp
-@@ -29,6 +29,163 @@
+@@ -29,6 +29,183 @@
  
  #include "KisTagToolButton.h"
  #include <KisTagResourceModel.h>
@@ -180,16 +180,46 @@ index 44ab92b..f25af9f 100644
 +    std::function<void(const QModelIndex &)> m_clicked;
 +};
 +
++/// The tag combo box: each time its list opens, the trash filter is put
++/// first in line again, before the list's own handlers (which pick the tag
++/// and close the list on a click).
++class NovaTagComboBox : public QComboBox
++{
++public:
++    using QComboBox::QComboBox;
++    QPointer<QObject> trashFilter;
++
++    void showPopup() override
++    {
++        QComboBox::showPopup();
++        if (trashFilter) {
++            QWidget *viewport = view()->viewport();
++            viewport->removeEventFilter(trashFilter);
++            viewport->installEventFilter(trashFilter); // the last one runs first
++        }
++    }
++};
++
 +} // namespace
  
  class Q_DECL_HIDDEN KisTagChooserWidget::Private
  {
-@@ -65,6 +222,28 @@ KisTagChooserWidget::KisTagChooserWidget(KisTagModel *model, QString resourceTyp
+@@ -47,7 +224,8 @@ KisTagChooserWidget::KisTagChooserWidget(KisTagModel *model, QString resourceTyp
+ {
+     d->resourceType = resourceType;
+ 
+-    d->comboBox = new QComboBox(this);
++    NovaTagComboBox *novaComboBox = new NovaTagComboBox(this);
++    d->comboBox = novaComboBox;
+     d->comboBox->setToolTip(i18n("Tag"));
+     d->comboBox->setSizePolicy(QSizePolicy::Policy::Expanding , QSizePolicy::Policy::Fixed);
+ 
+@@ -65,6 +243,30 @@ KisTagChooserWidget::KisTagChooserWidget(KisTagModel *model, QString resourceTyp
      d->allTagsModel.reset(new KisTagModel(resourceType));
      d->allTagsModel->setTagFilter(KisTagModel::ShowAllTags);
  
-+    // Krita Nova (patch 117): a trash button on each tag of the list. view()
-+    // makes the list's container first, so this filter runs before its own.
++    // Krita Nova (patch 117): a trash button on each tag of the list; its
++    // filter is put first again whenever the list opens (NovaTagComboBox)
 +    {
 +        QAbstractItemView *view = d->comboBox->view();
 +        auto deletable = [this](const QModelIndex &index) {
@@ -201,19 +231,21 @@ index 44ab92b..f25af9f 100644
 +        // delegate it replaces, which this one still draws with
 +        view->setItemDelegate(delegate);
 +        view->setMouseTracking(true);
-+        view->viewport()->installEventFilter(new NovaTagTrashFilter(view, delegate, deletable,
++        NovaTagTrashFilter *filter = new NovaTagTrashFilter(view, delegate, deletable,
 +            [this](const QModelIndex &index) {
 +                KisTagSP tag = d->model->tagForIndex(index);
 +                d->comboBox->hidePopup();
 +                // after the list has closed
 +                QTimer::singleShot(0, this, [this, tag]() { novaAskDeleteTag(tag); });
-+            }));
++            });
++        view->viewport()->installEventFilter(filter);
++        novaComboBox->trashFilter = filter;
 +    }
 +
      QGridLayout* comboLayout = new QGridLayout(this);
  
      comboLayout->addWidget(d->comboBox, 0, 0);
-@@ -121,6 +300,81 @@ void KisTagChooserWidget::tagToolDeleteCurrentTag()
+@@ -121,6 +323,81 @@ void KisTagChooserWidget::tagToolDeleteCurrentTag()
      }
  }
  
