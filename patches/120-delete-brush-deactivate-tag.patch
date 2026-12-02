@@ -1,0 +1,307 @@
+Krita Nova 120 - Delete a brush from its context menu; Deactivate in the Tag menu
+
+1. Right-click (long press on Android) a brush, or any resource, in a
+   chooser: the context menu ends with "Delete". It asks first:
+   - a resource with its own file in the user's resource folder (made or
+     imported by the user) is deactivated and its file deleted, with the
+     files of its older versions ("name.0001.kpp"); the database forgets
+     it when the folder is next synchronized. It can't be undone;
+   - one from a bundle or built into Krita has no file of its own to
+     delete, so it is deactivated: hidden everywhere in Krita, and can be
+     brought back in Settings > Manage Resources (Show deleted resources).
+
+2. The Tag menu (next to the tag list) gets "Deactivate this tag and its
+   brushes" (its resources, in other choosers) under "Delete this tag".
+   After a confirmation with the tag's name and brush count, the tag is
+   removed and all its brushes are deactivated, also from other tags.
+   It is hidden for "All" and "All untagged", like "Delete this tag".
+diff --git a/libs/resourcewidgets/KisResourceItemChooserContextMenu.cpp b/libs/resourcewidgets/KisResourceItemChooserContextMenu.cpp
+index 2f0a13c..68b3586 100644
+--- a/libs/resourcewidgets/KisResourceItemChooserContextMenu.cpp
++++ b/libs/resourcewidgets/KisResourceItemChooserContextMenu.cpp
+@@ -17,6 +17,18 @@
+ #include <KisResourceModel.h>
+ #include <KisTagResourceModel.h>
+ #include <KisTag.h>
++#include <KisResourceLocator.h>
++#include <KisResourceTypes.h>
++
++#include <QApplication>
++#include <QDir>
++#include <QFile>
++#include <QFileInfo>
++#include <QMessageBox>
++#include <QPointer>
++#include <QPushButton>
++#include <QRegularExpression>
++#include <QTimer>
+ 
+ 
+ #include "kis_debug.h"
+@@ -25,6 +37,81 @@ bool isSpecialTag(KisTagSP tag) {
+     return !tag.isNull() && tag->id() < 0;
+ }
+ 
++namespace {
++
++/// Krita Nova (patch 117): the resource's own file in the user's resource
++/// folder, or empty when it has none there (from a bundle, built in).
++QString novaOwnFile(KoResourceSP resource)
++{
++    const QString path = KisResourceLocator::instance()->filePathForResource(resource);
++    if (path.isEmpty()) return QString();
++    const QFileInfo info(path);
++    const QString base = QFileInfo(KisResourceLocator::instance()->resourceLocationBase()).absoluteFilePath();
++    if (!info.isFile() || !info.absoluteFilePath().startsWith(base + "/")) {
++        return QString();
++    }
++    return info.absoluteFilePath();
++}
++
++/// Krita Nova (patch 117): Delete in the resource's context menu. A resource
++/// with its own file in the resource folder is deactivated and its file (and
++/// the files of its older versions, "name.0001.kpp") deleted; one from a
++/// bundle or built into Krita can only be deactivated.
++void novaDeleteResource(KoResourceSP resource, QWidget *parent)
++{
++    if (!resource || resource->resourceId() < 0) return;
++    const QString type = resource->resourceType().first;
++    const bool brush = type == ResourceType::PaintOpPresets;
++    const QString file = novaOwnFile(resource);
++
++    QMessageBox box(parent);
++    box.setWindowTitle(brush ? i18nc("@title:window", "Delete Brush") : i18nc("@title:window", "Delete Resource"));
++    box.setIcon(QMessageBox::Warning);
++    box.setText(i18nc("@info", "Delete \"%1\"?", resource->name()));
++    if (!file.isEmpty()) {
++        box.setInformativeText(i18nc("@info", "It is removed from Krita and its file is deleted from your resource folder. "
++                                     "This can't be undone."));
++    } else {
++        box.setInformativeText(i18nc("@info", "It comes from a bundle or with Krita, so its file can't be deleted. "
++                                     "It is deactivated instead: hidden everywhere in Krita. "
++                                     "You can bring it back in Settings > Manage Resources (Show deleted resources)."));
++    }
++    QPushButton *remove = box.addButton(file.isEmpty() ? i18nc("@action:button", "Deactivate")
++                                                       : i18nc("@action:button", "Delete"),
++                                        QMessageBox::DestructiveRole);
++    QPushButton *cancel = box.addButton(QMessageBox::Cancel);
++    box.setDefaultButton(cancel);
++    box.setEscapeButton(cancel);
++    box.exec();
++    if (box.clickedButton() != remove) return;
++
++    KisResourceModel model(type);
++    const QModelIndex index = model.indexForResource(resource);
++    if (index.isValid()) {
++        model.setResourceInactive(index);
++    }
++    if (file.isEmpty()) return;
++
++    // the file and its older versions; the database forgets them when the
++    // folder is next synchronized (at the next start)
++    const QFileInfo info(file);
++    const QRegularExpression versioned(QStringLiteral("^(.*)\\.\\d{4,}$"));
++    QString stem = info.completeBaseName();
++    const QRegularExpressionMatch m = versioned.match(stem);
++    if (m.hasMatch()) stem = m.captured(1);
++    const QRegularExpression same(QStringLiteral("^") + QRegularExpression::escape(stem)
++                                  + QStringLiteral("(\\.\\d{4,})?\\.") + QRegularExpression::escape(info.suffix())
++                                  + QStringLiteral("$"));
++    QDir dir = info.dir();
++    Q_FOREACH (const QString &name, dir.entryList(QDir::Files)) {
++        if (same.match(name).hasMatch()) {
++            QFile::remove(dir.filePath(name));
++        }
++    }
++}
++
++} // namespace
++
+ 
+ KisResourceItemChooserContextMenu::KisResourceItemChooserContextMenu(KoResourceSP resource,
+                                                                      const KisTagSP currentlySelectedTag,
+@@ -145,6 +232,17 @@ KisResourceItemChooserContextMenu::KisResourceItemChooserContextMenu(KoResourceS
+ 
+     assignableTagsMenu->addAction(addNewTagAction);
+ 
++    // Krita Nova (patch 117): Delete
++    addSeparator();
++    QAction *deleteAction = new QAction(koIcon("edit-delete"), i18nc("@action:inmenu", "Delete"), this);
++    addAction(deleteAction);
++    QPointer<QWidget> parentWidget(tagChooser);
++    connect(deleteAction, &QAction::triggered, this, [resource, parentWidget]() {
++        // after the menu has closed
++        QTimer::singleShot(0, qApp, [resource, parentWidget]() {
++            novaDeleteResource(resource, parentWidget.data());
++        });
++    });
+ }
+ 
+ KisResourceItemChooserContextMenu::~KisResourceItemChooserContextMenu()
+diff --git a/libs/resourcewidgets/KisTagChooserWidget.cpp b/libs/resourcewidgets/KisTagChooserWidget.cpp
+index 44ab92b..3273659 100644
+--- a/libs/resourcewidgets/KisTagChooserWidget.cpp
++++ b/libs/resourcewidgets/KisTagChooserWidget.cpp
+@@ -29,6 +29,9 @@
+ 
+ #include "KisTagToolButton.h"
+ #include <KisTagResourceModel.h>
++#include <QPushButton>
++#include <KisResourceTypes.h>
++#include <KisResourceModel.h>
+ 
+ class Q_DECL_HIDDEN KisTagChooserWidget::Private
+ {
+@@ -90,6 +93,13 @@ KisTagChooserWidget::KisTagChooserWidget(KisTagModel *model, QString resourceTyp
+     connect(d->tagToolButton, SIGNAL(deletionOfCurrentTagRequested()),
+             this, SLOT(tagToolDeleteCurrentTag()));
+ 
++    // Krita Nova (patch 117): Deactivate in the Tag menu
++    if (resourceType == ResourceType::PaintOpPresets) {
++        d->tagToolButton->novaSetDeactivateText(i18n("Deactivate this tag and its brushes"));
++    }
++    connect(d->tagToolButton, &KisTagToolButton::deactivationOfCurrentTagRequested,
++            this, [this]() { novaDeactivateCurrentTag(); });
++
+     connect(d->tagToolButton, SIGNAL(renamingOfCurrentTagRequested(const QString&)),
+             this, SLOT(tagToolRenameCurrentTag(const QString&)));
+ 
+@@ -111,6 +121,60 @@ KisTagChooserWidget::~KisTagChooserWidget()
+     delete d;
+ }
+ 
++void KisTagChooserWidget::novaDeactivateCurrentTag()
++{
++    KisTagSP tag = currentlySelectedTag();
++    if (!tag || tag->id() < 0) {
++        return; // "All", "All untagged"
++    }
++    QVector<int> resourceIds;
++    {
++        KisTagResourceModel tagged(d->resourceType);
++        tagged.setTagsFilter(QVector<KisTagSP>() << tag);
++        for (int row = 0; row < tagged.rowCount(); row++) {
++            KoResourceSP resource = tagged.resourceForIndex(tagged.index(row, 0));
++            if (resource && resource->resourceId() >= 0 && !resourceIds.contains(resource->resourceId())) {
++                resourceIds << resource->resourceId();
++            }
++        }
++    }
++    const bool brushes = d->resourceType == ResourceType::PaintOpPresets;
++    const int count = resourceIds.size();
++
++    QMessageBox box(this);
++    box.setWindowTitle(i18nc("@title:window", "Deactivate \"%1\"", tag->name()));
++    box.setIcon(QMessageBox::Question);
++    box.setText(brushes
++                ? i18ncp("@info", "Deactivate the tag \"%2\" and its %1 brush?",
++                         "Deactivate the tag \"%2\" and its %1 brushes?", count, tag->name())
++                : i18ncp("@info", "Deactivate the tag \"%2\" and its %1 item?",
++                         "Deactivate the tag \"%2\" and its %1 items?", count, tag->name()));
++    box.setInformativeText(brushes
++                ? i18nc("@info", "The tag is removed and its brushes are hidden in Krita, also from other tags. "
++                        "You can bring them back in Settings > Manage Resources (Show deleted resources).")
++                : i18nc("@info", "The tag is removed and its items are hidden in Krita, also from other tags. "
++                        "You can bring them back in Settings > Manage Resources (Show deleted resources)."));
++    QPushButton *deactivate = box.addButton(i18nc("@action:button", "Deactivate"), QMessageBox::DestructiveRole);
++    QPushButton *cancel = box.addButton(QMessageBox::Cancel);
++    box.setDefaultButton(cancel);
++    box.setEscapeButton(cancel);
++    box.exec();
++    if (box.clickedButton() != deactivate) {
++        return;
++    }
++
++    KisResourceModel resources(d->resourceType);
++    Q_FOREACH (int id, resourceIds) {
++        const QModelIndex idx = resources.indexForResourceId(id);
++        if (idx.isValid()) {
++            resources.setResourceInactive(idx);
++        }
++    }
++    d->model->setTagInactive(tag);
++    setCurrentIndex(0);
++    d->model->sort(KisAllTagsModel::Name);
++}
++
+ void KisTagChooserWidget::tagToolDeleteCurrentTag()
+ {
+     KisTagSP currentTag = currentlySelectedTag();
+diff --git a/libs/resourcewidgets/KisTagChooserWidget.h b/libs/resourcewidgets/KisTagChooserWidget.h
+index 009c177..8603c55 100644
+--- a/libs/resourcewidgets/KisTagChooserWidget.h
++++ b/libs/resourcewidgets/KisTagChooserWidget.h
+@@ -119,6 +119,9 @@ private:
+ 
+     QMessageBox::ButtonRole overwriteTagDialog(KisTagChooserWidget* parent, bool undelete);
+ 
++    /// Krita Nova (patch 117): the Tag menu's Deactivate: the tag and its resources
++    void novaDeactivateCurrentTag();
++
+ private:
+     class Private;
+     Private* const d;
+diff --git a/libs/resourcewidgets/KisTagToolButton.cpp b/libs/resourcewidgets/KisTagToolButton.cpp
+index 48b158c..bc4ef10 100644
+--- a/libs/resourcewidgets/KisTagToolButton.cpp
++++ b/libs/resourcewidgets/KisTagToolButton.cpp
+@@ -33,6 +33,7 @@ public:
+ 
+     QAction *undeleteTagAction {0};
+     QAction *deleteTagAction {0};
++    QAction *deactivateTagAction {0}; ///< Krita Nova (patch 117)
+     UserInputTagAction *renameTagAction {0};
+     UserInputTagAction *addTagAction {0};
+ 
+@@ -88,6 +89,14 @@ KisTagToolButton::KisTagToolButton(QWidget* parent)
+ 
+     connect(d->deleteTagAction, SIGNAL(triggered()), this, SIGNAL(deletionOfCurrentTagRequested()));
+ 
++    // Krita Nova (patch 117): deactivate the tag and everything tagged with it
++    d->deactivateTagAction = new QAction(popup);
++    d->deactivateTagAction->setText(i18n("Deactivate this tag and its resources"));
++    d->deactivateTagAction->setIcon(koIcon("edit-delete"));
++    popup->addAction(d->deactivateTagAction);
++
++    connect(d->deactivateTagAction, SIGNAL(triggered()), this, SIGNAL(deactivationOfCurrentTagRequested()));
++
+     popup->addSeparator();
+ 
+     d->undeleteTagAction = new QAction(popup);
+@@ -113,6 +122,12 @@ void KisTagToolButton::readOnlyMode(bool activate)
+     activate = !activate;
+     d->renameTagAction->setVisible(activate);
+     d->deleteTagAction->setVisible(activate);
++    d->deactivateTagAction->setVisible(activate);
++}
++
++void KisTagToolButton::novaSetDeactivateText(const QString &text)
++{
++    d->deactivateTagAction->setText(text);
+ }
+ 
+ void KisTagToolButton::setUndeletionCandidate(const KisTagSP deletedTag)
+diff --git a/libs/resourcewidgets/KisTagToolButton.h b/libs/resourcewidgets/KisTagToolButton.h
+index 152e37b..966295c 100644
+--- a/libs/resourcewidgets/KisTagToolButton.h
++++ b/libs/resourcewidgets/KisTagToolButton.h
+@@ -59,6 +59,9 @@ private:
+ 
+     void setCurrentTag(const KisTagSP tag);
+ 
++    /// Krita Nova (patch 117): the label of the Deactivate line ("... its brushes")
++    void novaSetDeactivateText(const QString &text);
++
+     ///
+     /// \brief updates icon file when loading and changing themes
+     ///
+@@ -89,6 +92,9 @@ Q_SIGNALS:
+     /// it signals KisTagChooserWidget to do remove the current tag.
+     void deletionOfCurrentTagRequested();
+ 
++    /// Krita Nova (patch 117): the tag and its resources are to be deactivated
++    void deactivationOfCurrentTagRequested();
++
+     ///
+     /// \brief undeletionOfTagRequested signals to KisTagChooserWidget to undelete the mentioned tag
+     /// \param tag tag to be undeleted (marked active again)
