@@ -1,31 +1,36 @@
-Krita Nova 117 - trash button on each tag in the tag list
+Krita Nova 117 - star and trash buttons on each tag in the tag list
 
 In every resource chooser (Brush Presets docker, brush editor, patterns,
-gradients ...) the tag list shows a trash button at the right of each tag
-that can be deleted (not "All", "All untagged" or the pop-up palette's
-favourites tag). It highlights under the pointer; pressing it does not pick
-the tag. It closes the list and asks:
+gradients ...) the tag list shows buttons at the right of each real tag
+(not "All" or "All untagged"), in one column on every row. Pressing them
+does not pick the tag; they highlight under the pointer.
 
-- Delete Tag: the category goes, its brushes stay (as the tag menu's
-  "Delete this tag");
-- Deactivate: the category goes and all its brushes are deactivated, also
-  from other categories (bring them back in Settings > Manage Resources,
-  "Show deleted resources"); off when the tag is empty;
-- Cancel (the default).
+- Star (brush presets only): the filled star marks the pop-up palette's
+  tag (kritarc favoritePresetsTag); pressing an empty star makes that tag
+  the pop-up palette's, as its own tag menu does (the list stays open).
+  KisFavoriteResourceManager now follows the setting on configChanged().
+- Trash (all but the pop-up palette's tag): closes the list and asks:
+  - Delete Tag: the category goes, its brushes stay;
+  - Deactivate: the category goes and all its brushes are deactivated,
+    also from other categories (bring them back in Settings > Manage
+    Resources, "Show deleted resources"); off when the tag is empty;
+  - Cancel (the default).
 
-The list keeps the combo box's own item drawing (its delegate is wrapped);
-an event filter on the list's viewport, installed after the combo box's
-own, takes the clicks on the button.
+The list keeps the combo box's own item drawing (its delegate is wrapped
+and set on the list itself: QComboBox::setItemDelegate() deletes the old
+delegate). An event filter on the list's viewport takes the clicks on the
+buttons; it is put first again each time the list opens.
 diff --git a/libs/resourcewidgets/KisTagChooserWidget.cpp b/libs/resourcewidgets/KisTagChooserWidget.cpp
-index 44ab92b..820b640 100644
+index 44ab92b..40e6622 100644
 --- a/libs/resourcewidgets/KisTagChooserWidget.cpp
 +++ b/libs/resourcewidgets/KisTagChooserWidget.cpp
-@@ -29,6 +29,183 @@
+@@ -29,6 +29,240 @@
  
  #include "KisTagToolButton.h"
  #include <KisTagResourceModel.h>
 +#include <KisResourceModel.h>
 +#include <KisResourceTypes.h>
++#include <kis_config_notifier.h>
 +
 +#include <QAbstractItemView>
 +#include <QMouseEvent>
@@ -42,70 +47,117 @@ index 44ab92b..820b640 100644
 +// Krita Nova (patch 117): a trash button at the right of each tag in the tag
 +// list. It asks whether to delete the tag or deactivate its resources.
 +
-+const int NOVA_TRASH_SIZE = 16;
-+const int NOVA_TRASH_MARGIN = 6;
-+const int NOVA_TRASH_AREA = NOVA_TRASH_SIZE + 2 * NOVA_TRASH_MARGIN;
++const int NOVA_BUTTON_SIZE = 16;
++const int NOVA_BUTTON_GAP = 6;  // between the star and the trash
++const int NOVA_EDGE_MARGIN = 6; // between the trash and the list's edge
 +
++/// What a tag row shows at its right, set by the tag chooser.
++struct NovaTagButtons {
++    bool star = false;      ///< brush presets: the pop-up palette's tag can be chosen
++    bool favourite = false; ///< this is the pop-up palette's tag (a filled star)
++    bool trash = false;     ///< the tag can be deleted
++};
++using NovaButtonsFn = std::function<NovaTagButtons(const QModelIndex &)>;
++
++enum NovaButton { NoButton = 0, StarButton, TrashButton };
++
++/// The trash sits at the right edge; the star left of it (in the same
++/// column on every row, also where a row has no trash).
 +QRect novaTrashRect(const QRect &row)
 +{
-+    return QRect(row.right() - NOVA_TRASH_MARGIN - NOVA_TRASH_SIZE + 1,
-+                 row.top() + (row.height() - NOVA_TRASH_SIZE) / 2,
-+                 NOVA_TRASH_SIZE, NOVA_TRASH_SIZE);
++    return QRect(row.right() - NOVA_EDGE_MARGIN - NOVA_BUTTON_SIZE + 1,
++                 row.top() + (row.height() - NOVA_BUTTON_SIZE) / 2,
++                 NOVA_BUTTON_SIZE, NOVA_BUTTON_SIZE);
++}
++QRect novaStarRect(const QRect &row)
++{
++    return novaTrashRect(row).translated(-(NOVA_BUTTON_SIZE + NOVA_BUTTON_GAP), 0);
++}
++int novaButtonsWidth(const NovaTagButtons &b)
++{
++    if (b.star) return 2 * NOVA_BUTTON_SIZE + NOVA_BUTTON_GAP + 2 * NOVA_EDGE_MARGIN;
++    if (b.trash) return NOVA_BUTTON_SIZE + 2 * NOVA_EDGE_MARGIN;
++    return 0;
 +}
 +
-+/// Draws the list's own item (the combo box's delegate) without the trash
-+/// area, then the trash button for tags that can be deleted.
++/// Draws the list's own item (the combo box's delegate) without the button
++/// area, then the star and trash buttons.
 +class NovaTagTrashDelegate : public QStyledItemDelegate
 +{
 +public:
-+    NovaTagTrashDelegate(QAbstractItemDelegate *base, std::function<bool(const QModelIndex &)> deletable, QObject *parent)
++    NovaTagTrashDelegate(QAbstractItemDelegate *base, NovaButtonsFn buttons, QObject *parent)
 +        : QStyledItemDelegate(parent)
 +        , m_base(base)
-+        , m_deletable(deletable)
++        , m_buttons(buttons)
 +    {
 +    }
 +
 +    void paint(QPainter *painter, const QStyleOptionViewItem &option, const QModelIndex &index) const override
 +    {
-+        if (!m_deletable(index)) {
++        const NovaTagButtons b = m_buttons(index);
++        const int width = novaButtonsWidth(b);
++        if (width == 0) {
 +            paintBase(painter, option, index);
 +            return;
 +        }
-+        // the row's highlight spans the trash area too
++        // the row's highlight spans the button area too
 +        QStyleOptionViewItem textOption(option);
-+        textOption.rect.setRight(option.rect.right() - NOVA_TRASH_AREA);
++        textOption.rect.setRight(option.rect.right() - width);
 +        const bool highlighted = option.state & (QStyle::State_Selected | QStyle::State_MouseOver);
 +        if (highlighted) {
 +            painter->fillRect(option.rect, option.palette.highlight());
 +        }
 +        paintBase(painter, textOption, index);
 +
-+        const QRect icon = novaTrashRect(option.rect);
-+        if (index.row() == hoveredRow) {
-+            QColor back = highlighted ? option.palette.highlightedText().color() : option.palette.text().color();
++        const QColor ink = highlighted ? option.palette.highlightedText().color() : option.palette.text().color();
++        painter->save();
++        painter->setRenderHint(QPainter::Antialiasing);
++
++        auto hoverBack = [&](const QRect &r) {
++            QColor back = ink;
 +            back.setAlphaF(0.18);
-+            painter->save();
-+            painter->setRenderHint(QPainter::Antialiasing);
 +            painter->setPen(Qt::NoPen);
 +            painter->setBrush(back);
-+            painter->drawRoundedRect(icon.adjusted(-3, -3, 3, 3), 3, 3);
-+            painter->restore();
++            painter->drawRoundedRect(r.adjusted(-3, -3, 3, 3), 3, 3);
++        };
++
++        if (b.star) {
++            const QRect star = novaStarRect(option.rect);
++            if (index.row() == hoveredRow && hoveredButton == StarButton) hoverBack(star);
++            QFont font = painter->font();
++            font.setPixelSize(NOVA_BUTTON_SIZE);
++            painter->setFont(font);
++            QColor starColor = ink;
++            if (b.favourite) {
++                starColor = highlighted ? ink : QColor(0xe8, 0xb3, 0x3a);
++            } else if (!(index.row() == hoveredRow && hoveredButton == StarButton)) {
++                starColor.setAlphaF(0.55);
++            }
++            painter->setPen(starColor);
++            painter->drawText(star, Qt::AlignCenter, b.favourite ? QStringLiteral("\u2605") : QStringLiteral("\u2606"));
 +        }
-+        koIcon("edit-delete").paint(painter, icon, Qt::AlignCenter,
-+                                                    highlighted ? QIcon::Selected : QIcon::Normal);
++        if (b.trash) {
++            const QRect trash = novaTrashRect(option.rect);
++            if (index.row() == hoveredRow && hoveredButton == TrashButton) hoverBack(trash);
++            koIcon("edit-delete").paint(painter, trash, Qt::AlignCenter,
++                                        highlighted ? QIcon::Selected : QIcon::Normal);
++        }
++        painter->restore();
 +    }
 +
 +    QSize sizeHint(const QStyleOptionViewItem &option, const QModelIndex &index) const override
 +    {
 +        QSize size = m_base ? m_base->sizeHint(option, index) : QStyledItemDelegate::sizeHint(option, index);
-+        if (m_deletable(index)) {
-+            size.rwidth() += NOVA_TRASH_AREA;
-+            size.setHeight(qMax(size.height(), NOVA_TRASH_SIZE + 8));
++        const int width = novaButtonsWidth(m_buttons(index));
++        if (width > 0) {
++            size.rwidth() += width;
++            size.setHeight(qMax(size.height(), NOVA_BUTTON_SIZE + 8));
 +        }
 +        return size;
 +    }
 +
 +    int hoveredRow {-1};
++    int hoveredButton {NoButton};
 +
 +private:
 +    void paintBase(QPainter *painter, const QStyleOptionViewItem &option, const QModelIndex &index) const
@@ -118,21 +170,20 @@ index 44ab92b..820b640 100644
 +    }
 +
 +    QPointer<QAbstractItemDelegate> m_base;
-+    std::function<bool(const QModelIndex &)> m_deletable;
++    NovaButtonsFn m_buttons;
 +};
 +
-+/// Takes the clicks on the trash buttons before the combo box's list sees
-+/// them (it would pick the tag and close), and tracks which one is hovered.
++/// Takes the clicks on the star and trash buttons before the combo box's
++/// list sees them (it would pick the tag and close), and tracks the hover.
 +class NovaTagTrashFilter : public QObject
 +{
 +public:
-+    NovaTagTrashFilter(QAbstractItemView *view, NovaTagTrashDelegate *delegate,
-+                       std::function<bool(const QModelIndex &)> deletable,
-+                       std::function<void(const QModelIndex &)> clicked)
++    NovaTagTrashFilter(QAbstractItemView *view, NovaTagTrashDelegate *delegate, NovaButtonsFn buttons,
++                       std::function<void(const QModelIndex &, int)> clicked)
 +        : QObject(view)
 +        , m_view(view)
 +        , m_delegate(delegate)
-+        , m_deletable(deletable)
++        , m_buttons(buttons)
 +        , m_clicked(clicked)
 +    {
 +    }
@@ -147,24 +198,34 @@ index 44ab92b..820b640 100644
 +        case QEvent::MouseButtonDblClick: {
 +            QMouseEvent *mouse = static_cast<QMouseEvent *>(event);
 +            const QModelIndex index = m_view->indexAt(mouse->pos());
-+            const bool onTrash = index.isValid() && m_deletable(index)
-+                    && novaTrashRect(m_view->visualRect(index)).adjusted(-4, -4, 4, 4).contains(mouse->pos());
-+            const int hovered = onTrash ? index.row() : -1;
-+            if (hovered != m_delegate->hoveredRow) {
-+                m_delegate->hoveredRow = hovered;
++            int button = NoButton;
++            if (index.isValid()) {
++                const NovaTagButtons b = m_buttons(index);
++                const QRect row = m_view->visualRect(index);
++                if (b.trash && novaTrashRect(row).adjusted(-3, -4, 3, 4).contains(mouse->pos())) {
++                    button = TrashButton;
++                } else if (b.star && novaStarRect(row).adjusted(-3, -4, 3, 4).contains(mouse->pos())) {
++                    button = StarButton;
++                }
++            }
++            const int row = button != NoButton ? index.row() : -1;
++            if (row != m_delegate->hoveredRow || button != m_delegate->hoveredButton) {
++                m_delegate->hoveredRow = row;
++                m_delegate->hoveredButton = button;
 +                m_view->viewport()->update();
 +            }
-+            if (!onTrash || event->type() == QEvent::MouseMove) {
++            if (button == NoButton || event->type() == QEvent::MouseMove) {
 +                return false;
 +            }
 +            if (event->type() == QEvent::MouseButtonRelease && mouse->button() == Qt::LeftButton) {
-+                m_clicked(index);
++                m_clicked(index, button);
 +            }
 +            return true; // the list must not pick the tag
 +        }
 +        case QEvent::Leave:
 +            if (m_delegate->hoveredRow >= 0) {
 +                m_delegate->hoveredRow = -1;
++                m_delegate->hoveredButton = NoButton;
 +                m_view->viewport()->update();
 +            }
 +            return false;
@@ -176,8 +237,8 @@ index 44ab92b..820b640 100644
 +private:
 +    QAbstractItemView *m_view;
 +    NovaTagTrashDelegate *m_delegate;
-+    std::function<bool(const QModelIndex &)> m_deletable;
-+    std::function<void(const QModelIndex &)> m_clicked;
++    NovaButtonsFn m_buttons;
++    std::function<void(const QModelIndex &, int)> m_clicked;
 +};
 +
 +/// The tag combo box: each time its list opens, the trash filter is put
@@ -204,7 +265,7 @@ index 44ab92b..820b640 100644
  
  class Q_DECL_HIDDEN KisTagChooserWidget::Private
  {
-@@ -47,7 +224,8 @@ KisTagChooserWidget::KisTagChooserWidget(KisTagModel *model, QString resourceTyp
+@@ -47,7 +281,8 @@ KisTagChooserWidget::KisTagChooserWidget(KisTagModel *model, QString resourceTyp
  {
      d->resourceType = resourceType;
  
@@ -214,7 +275,7 @@ index 44ab92b..820b640 100644
      d->comboBox->setToolTip(i18n("Tag"));
      d->comboBox->setSizePolicy(QSizePolicy::Policy::Expanding , QSizePolicy::Policy::Fixed);
  
-@@ -65,6 +243,30 @@ KisTagChooserWidget::KisTagChooserWidget(KisTagModel *model, QString resourceTyp
+@@ -65,6 +300,43 @@ KisTagChooserWidget::KisTagChooserWidget(KisTagModel *model, QString resourceTyp
      d->allTagsModel.reset(new KisTagModel(resourceType));
      d->allTagsModel->setTagFilter(KisTagModel::ShowAllTags);
  
@@ -222,18 +283,31 @@ index 44ab92b..820b640 100644
 +    // filter is put first again whenever the list opens (NovaTagComboBox)
 +    {
 +        QAbstractItemView *view = d->comboBox->view();
-+        auto deletable = [this](const QModelIndex &index) {
-+            return novaTagIsDeletable(d->model->tagForIndex(index));
++        NovaButtonsFn buttons = [this](const QModelIndex &index) {
++            NovaTagButtons b;
++            KisTagSP tag = d->model->tagForIndex(index);
++            if (tag && tag->id() >= 0) {
++                b.star = d->resourceType == ResourceType::PaintOpPresets;
++                b.favourite = b.star && novaTagIsFavourite(tag);
++                b.trash = novaTagIsDeletable(tag);
++            }
++            return b;
 +        };
 +        NovaTagTrashDelegate *delegate =
-+                new NovaTagTrashDelegate(d->comboBox->itemDelegate(), deletable, d->comboBox);
++                new NovaTagTrashDelegate(d->comboBox->itemDelegate(), buttons, d->comboBox);
 +        // on the list itself: QComboBox::setItemDelegate() deletes the
 +        // delegate it replaces, which this one still draws with
 +        view->setItemDelegate(delegate);
 +        view->setMouseTracking(true);
-+        NovaTagTrashFilter *filter = new NovaTagTrashFilter(view, delegate, deletable,
-+            [this](const QModelIndex &index) {
++        NovaTagTrashFilter *filter = new NovaTagTrashFilter(view, delegate, buttons,
++            [this, view](const QModelIndex &index, int button) {
 +                KisTagSP tag = d->model->tagForIndex(index);
++                if (button == StarButton) {
++                    // the list stays open, showing the new star
++                    novaSetFavouriteTag(tag);
++                    view->viewport()->update();
++                    return;
++                }
 +                d->comboBox->hidePopup();
 +                // after the list has closed
 +                QTimer::singleShot(0, this, [this, tag]() { novaAskDeleteTag(tag); });
@@ -245,19 +319,40 @@ index 44ab92b..820b640 100644
      QGridLayout* comboLayout = new QGridLayout(this);
  
      comboLayout->addWidget(d->comboBox, 0, 0);
-@@ -121,6 +323,81 @@ void KisTagChooserWidget::tagToolDeleteCurrentTag()
+@@ -121,6 +393,102 @@ void KisTagChooserWidget::tagToolDeleteCurrentTag()
      }
  }
  
++bool KisTagChooserWidget::novaTagIsFavourite(KisTagSP tag) const
++{
++    if (!tag || tag->id() < 0 || d->resourceType != ResourceType::PaintOpPresets) {
++        return false;
++    }
++    // the pop-up palette's tag (Krita's own setting in kritarc: the tag's url)
++    const QString favourites = KSharedConfig::openConfig()->group("")
++            .readEntry("favoritePresetsTag", QStringLiteral("★ My Favorites"));
++    return tag->url() == favourites || tag->name(false) == favourites || tag->name() == favourites;
++}
++
 +bool KisTagChooserWidget::novaTagIsDeletable(KisTagSP tag) const
 +{
 +    if (!tag || tag->id() < 0) {
 +        return false; // "All", "All untagged"
 +    }
-+    // the pop-up palette's favourites tag stays (Krita's own setting, kritarc)
-+    const QString favourites = KSharedConfig::openConfig()->group("")
-+            .readEntry("favoritePresetsTag", QStringLiteral("★ My Favorites"));
-+    return tag->name(false) != favourites && tag->name() != favourites && tag->url() != favourites;
++    // the pop-up palette's tag stays
++    return !novaTagIsFavourite(tag);
++}
++
++void KisTagChooserWidget::novaSetFavouriteTag(KisTagSP tag)
++{
++    if (!tag || tag->id() < 0 || d->resourceType != ResourceType::PaintOpPresets || novaTagIsFavourite(tag)) {
++        return;
++    }
++    // as the pop-up palette's own tag menu does; it reloads on configChanged()
++    KConfigGroup group = KSharedConfig::openConfig()->group("");
++    group.writeEntry("favoritePresetsTag", tag->url());
++    group.sync();
++    KisConfigNotifier::instance()->notifyConfigChanged();
 +}
 +
 +void KisTagChooserWidget::novaAskDeleteTag(KisTagSP tag)
@@ -328,18 +423,46 @@ index 44ab92b..820b640 100644
  {
      if (tagIndex >= 0) {
 diff --git a/libs/resourcewidgets/KisTagChooserWidget.h b/libs/resourcewidgets/KisTagChooserWidget.h
-index 009c177..61705df 100644
+index 009c177..08d7ebc 100644
 --- a/libs/resourcewidgets/KisTagChooserWidget.h
 +++ b/libs/resourcewidgets/KisTagChooserWidget.h
-@@ -119,6 +119,11 @@ private:
+@@ -119,6 +119,15 @@ private:
  
      QMessageBox::ButtonRole overwriteTagDialog(KisTagChooserWidget* parent, bool undelete);
  
 +    /// Krita Nova (patch 117): whether the tag list shows a trash button for the tag
 +    bool novaTagIsDeletable(KisTagSP tag) const;
++    /// Krita Nova (patch 117): whether the tag is the pop-up palette's (a filled star)
++    bool novaTagIsFavourite(KisTagSP tag) const;
++    /// Krita Nova (patch 117): make the tag the pop-up palette's
++    void novaSetFavouriteTag(KisTagSP tag);
 +    /// Krita Nova (patch 117): ask to delete the tag or deactivate its resources
 +    void novaAskDeleteTag(KisTagSP tag);
 +
  private:
      class Private;
      Private* const d;
+diff --git a/libs/ui/kis_favorite_resource_manager.cpp b/libs/ui/kis_favorite_resource_manager.cpp
+index 750bfe2..27291f1 100644
+--- a/libs/ui/kis_favorite_resource_manager.cpp
++++ b/libs/ui/kis_favorite_resource_manager.cpp
+@@ -183,6 +183,19 @@ void KisFavoriteResourceManager::configChanged()
+ {
+     KisConfig cfg(true);
+     m_maxPresets = cfg.favoritePresets();
++
++    // Krita Nova (patch 117): the tag list's star can choose another tag
++    if (m_initialized && m_resourcesProxyModel) {
++        const QString url = cfg.readEntry<QString>("favoritePresetsTag", "★ My Favorites");
++        if (!m_currentTag || m_currentTag->url() != url) {
++            KisTagModel tagModel(ResourceType::PaintOpPresets);
++            KisTagSP tag = tagModel.tagForUrl(url);
++            if (tag) {
++                m_currentTag = tag;
++                m_resourcesProxyModel->setTagFilter(tag);
++            }
++        }
++    }
+     updateFavoritePresets();
+ 
+     using compare_less = KisSortedHistoryList<KoColor>::compare_less;
