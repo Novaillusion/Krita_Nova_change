@@ -80,7 +80,7 @@ index fd60e85..e61d41a 100644
  
  #endif
 diff --git a/libs/ui/kis_selection_manager.cc b/libs/ui/kis_selection_manager.cc
-index 7aa25af..f8ba438 100644
+index 7aa25af..6b2217e 100644
 --- a/libs/ui/kis_selection_manager.cc
 +++ b/libs/ui/kis_selection_manager.cc
 @@ -456,6 +456,17 @@ void KisSelectionManager::editSelection()
@@ -95,7 +95,7 @@ index 7aa25af..f8ba438 100644
 +    if (novaPixelSelection && !m_novaTransform.active) {
 +        m_novaTransform.maskWasShown = action->isChecked();
 +        m_novaTransform.previousNode = m_view->activeNode();
-+        m_novaTransform.previousTool = KoToolManager::instance()->activeToolId();
++        m_novaTransform.previousTool = m_view->toolManager()->activeToolId();
 +    }
 +
      if (!action->isChecked()) {
@@ -173,7 +173,7 @@ index 7aa25af..f8ba438 100644
 +    // the tool from before, unless the user went to another tool meanwhile
 +    const QString previousTool = m_novaTransform.previousTool;
 +    if (!previousTool.isEmpty() && previousTool != QLatin1String("KisToolTransform")
-+            && KoToolManager::instance()->activeToolId() == QLatin1String("KisToolTransform")) {
++            && m_view->toolManager()->activeToolId() == QLatin1String("KisToolTransform")) {
 +        m_view->toolManager()->switchToolRequested(previousTool);
 +    }
 +    m_novaTransform.previousNode = nullptr;
