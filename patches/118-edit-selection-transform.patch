@@ -1,0 +1,287 @@
+Krita Nova 118 - Edit Selection transforms the selection (like Photoshop/PhotoCraft)
+
+Select > Edit Selection on a pixel selection used to leave Krita showing the
+global selection mask: its red overlay instead of the marching ants, the
+mask as the active layer and the Transform tool still on it afterwards.
+
+Now it works like Photoshop's and PhotoCraft's Transform Selection:
+- the selection keeps its marching ants (no mask overlay) and the Transform
+  tool's handles transform the selection outline; the ants follow the
+  transform a few times a second;
+- Enter / Apply, Esc / Cancel, or leaving the tool ends it and gives back
+  the layer that was active and the tool used before (unless another tool
+  was picked meanwhile); the Layers docker hides the selection mask again
+  when it was hidden before.
+
+Vector selections keep the upstream behaviour (the shape tool on the
+selection's shapes).
+
+KisSelectionManager keeps the session; KisSelectionDecoration gets
+setNovaTransformSession()/novaRefreshOutline(); KisToolTransform reports the
+end of a transform (requestStrokeEnd, requestStrokeCancellation,
+slotApplyTransform, deactivate).
+diff --git a/libs/ui/kis_selection_decoration.cc b/libs/ui/kis_selection_decoration.cc
+index 5103c41..37ac2e6 100644
+--- a/libs/ui/kis_selection_decoration.cc
++++ b/libs/ui/kis_selection_decoration.cc
+@@ -110,10 +110,28 @@ void KisSelectionDecoration::initializePens()
+     m_outlinePen.setWidth(decorationThickness());
+ }
+ 
++void KisSelectionDecoration::setNovaTransformSession(bool on)
++{
++    if (m_novaTransformSession == on) return;
++    m_novaTransformSession = on;
++    novaRefreshOutline();
++}
++
++void KisSelectionDecoration::novaRefreshOutline()
++{
++    KisSelectionSP selection = view() ? view()->selection() : KisSelectionSP();
++    if (selection && selection->pixelSelection() && !selection->hasShapeSelection()) {
++        // the transform changes the pixels without telling the outline
++        selection->pixelSelection()->invalidateOutlineCache();
++    }
++    selectionChanged();
++}
++
+ void KisSelectionDecoration::selectionChanged()
+ {
+     KisSelectionMaskSP mask = qobject_cast<KisSelectionMask*>(view()->currentNode().data());
+-    if (!mask || !mask->active() || !mask->visible(true)) {
++    // Krita Nova (patch 118): no red overlay while Edit Selection transforms it
++    if (!mask || !mask->active() || !mask->visible(true) || m_novaTransformSession) {
+         mask = 0;
+     }
+ 
+diff --git a/libs/ui/kis_selection_decoration.h b/libs/ui/kis_selection_decoration.h
+index fd60e85..e61d41a 100644
+--- a/libs/ui/kis_selection_decoration.h
++++ b/libs/ui/kis_selection_decoration.h
+@@ -34,6 +34,12 @@ public:
+ 
+     Mode mode() const;
+     void setMode(Mode mode);
++
++    /// Krita Nova (patch 118): while Edit Selection transforms the selection,
++    /// show its marching ants instead of the selection mask's overlay, and
++    /// redraw them from the changing pixels (novaRefreshOutline())
++    void setNovaTransformSession(bool on);
++    void novaRefreshOutline();
+     void setVisible(bool v) override;
+ 
+     void notifyWindowMinimized(bool minimized) override;
+@@ -82,6 +88,7 @@ private:
+ 
+     bool m_selectionVisibility;
+     bool m_actionsPanelSuppressed {false}; ///< Krita Nova
++    bool m_novaTransformSession {false}; ///< Krita Nova (patch 118)
+ };
+ 
+ #endif
+diff --git a/libs/ui/kis_selection_manager.cc b/libs/ui/kis_selection_manager.cc
+index 7aa25af..f8ba438 100644
+--- a/libs/ui/kis_selection_manager.cc
++++ b/libs/ui/kis_selection_manager.cc
+@@ -456,6 +456,17 @@ void KisSelectionManager::editSelection()
+     KisAction *action = m_view->actionManager()->actionByName("show-global-selection-mask");
+     KIS_SAFE_ASSERT_RECOVER_RETURN(action);
+ 
++    // Krita Nova (patch 118): a pixel selection is transformed like
++    // Photoshop's and PhotoCraft's Transform Selection: marching ants with the
++    // Transform tool's handles, and back to the layer and tool from before
++    // when the transform ends. Remember them first.
++    const bool novaPixelSelection = !selection->hasShapeSelection();
++    if (novaPixelSelection && !m_novaTransform.active) {
++        m_novaTransform.maskWasShown = action->isChecked();
++        m_novaTransform.previousNode = m_view->activeNode();
++        m_novaTransform.previousTool = KoToolManager::instance()->activeToolId();
++    }
++
+     if (!action->isChecked()) {
+         action->setChecked(true);
+         Q_EMIT action->toggled(true);
+@@ -484,10 +495,81 @@ void KisSelectionManager::editSelection()
+             m_view->canvasBase()->selectedShapesProxy()->selection()->select(shape);
+         }
+     } else {
++        if (!m_novaTransform.active) {
++            m_novaTransform.active = true;
++            if (m_selectionDecoration) {
++                m_selectionDecoration->setNovaTransformSession(true);
++            }
++            // the ants follow the transform, a few times a second
++            if (!m_novaOutlineTimer) {
++                m_novaOutlineTimer = new QTimer(this);
++                m_novaOutlineTimer->setSingleShot(true);
++                m_novaOutlineTimer->setInterval(120);
++                connect(m_novaOutlineTimer, &QTimer::timeout, this, [this]() {
++                    if (m_novaTransform.active && m_selectionDecoration) {
++                        m_selectionDecoration->novaRefreshOutline();
++                    }
++                });
++            }
++            if (m_view->image()) {
++                m_novaTransform.imageUpdates = connect(m_view->image().data(), &KisImage::sigImageUpdated,
++                                                       this, [this]() {
++                    if (!m_novaOutlineTimer->isActive()) m_novaOutlineTimer->start();
++                });
++            }
++        }
+         m_view->toolManager()->switchToolRequested("KisToolTransform");
+     }
+ }
+ 
++void KisSelectionManager::novaSelectionTransformFinished()
++{
++    if (!m_novaTransform.active) return;
++    // after the tool has finished what it is doing (it may be leaving)
++    QTimer::singleShot(0, this, [this]() { novaEndSelectionTransform(); });
++}
++
++void KisSelectionManager::novaEndSelectionTransform()
++{
++    if (!m_novaTransform.active) return;
++    m_novaTransform.active = false;
++    disconnect(m_novaTransform.imageUpdates);
++    if (m_novaOutlineTimer) m_novaOutlineTimer->stop();
++    if (m_selectionDecoration) {
++        m_selectionDecoration->setNovaTransformSession(false);
++        // once more when the transform's last pixels are in
++        QPointer<KisSelectionDecoration> decoration(m_selectionDecoration);
++        QTimer::singleShot(300, this, [decoration]() {
++            if (decoration) decoration->novaRefreshOutline();
++        });
++    }
++
++    // the layer from before, if it is still in the image
++    KisNodeSP previous = m_novaTransform.previousNode;
++    if (previous && previous->image() == m_view->image()) {
++        m_view->nodeManager()->slotNonUiActivatedNode(previous);
++    }
++
++    // the Layers docker hides the selection mask again if it did before
++    if (!m_novaTransform.maskWasShown) {
++        KisAction *action = m_view->actionManager()->actionByName("show-global-selection-mask");
++        if (action && action->isChecked()) {
++            action->setChecked(false);
++            Q_EMIT action->toggled(false);
++            Q_EMIT action->triggered(false);
++        }
++    }
++
++    // the tool from before, unless the user went to another tool meanwhile
++    const QString previousTool = m_novaTransform.previousTool;
++    if (!previousTool.isEmpty() && previousTool != QLatin1String("KisToolTransform")
++            && KoToolManager::instance()->activeToolId() == QLatin1String("KisToolTransform")) {
++        m_view->toolManager()->switchToolRequested(previousTool);
++    }
++    m_novaTransform.previousNode = nullptr;
++    m_novaTransform.previousTool.clear();
++}
++
+ void KisSelectionManager::convertToVectorSelection()
+ {
+     KisSelectionToVectorActionFactory factory;
+diff --git a/libs/ui/kis_selection_manager.h b/libs/ui/kis_selection_manager.h
+index d5324a3..a6df320 100644
+--- a/libs/ui/kis_selection_manager.h
++++ b/libs/ui/kis_selection_manager.h
+@@ -7,6 +7,7 @@
+ #define KIS_SELECTION_MANAGER_
+ 
+ #include <QObject>
++#include <QTimer>
+ #include <QList>
+ #include <QPointer>
+ 
+@@ -88,6 +89,11 @@ public Q_SLOTS:
+     void fillPatternOpacity();
+     void reselect();
+     void editSelection();
++
++    /// Krita Nova (patch 118): the Transform tool calls this when a transform
++    /// ends (applied, cancelled or the tool left); after Edit Selection it
++    /// gives back the layer and tool from before
++    void novaSelectionTransformFinished();
+     void convertToVectorSelection();
+     void convertToRasterSelection();
+     void convertShapesToVectorSelection();
+@@ -172,6 +178,18 @@ private:
+     QList<QAction*> m_pluginActions;
+     QPointer<KisSelectionDecoration> m_selectionDecoration;
+ 
++    // Krita Nova (patch 118): Edit Selection = transform the selection
++    struct NovaSelectionTransform {
++        bool active {false};
++        KisNodeWSP previousNode;
++        QString previousTool;
++        bool maskWasShown {false};
++        QMetaObject::Connection imageUpdates;
++    };
++    NovaSelectionTransform m_novaTransform;
++    QTimer *m_novaOutlineTimer {nullptr};
++    void novaEndSelectionTransform();
++
+ };
+ 
+ #endif // KIS_SELECTION_MANAGER_
+diff --git a/plugins/tools/tool_transform2/kis_tool_transform.cc b/plugins/tools/tool_transform2/kis_tool_transform.cc
+index f06af84..523aa8d 100644
+--- a/plugins/tools/tool_transform2/kis_tool_transform.cc
++++ b/plugins/tools/tool_transform2/kis_tool_transform.cc
+@@ -997,6 +997,7 @@ void KisToolTransform::deactivate()
+     }
+     novaSuppressSelectionBar(false);
+     endStroke();
++    novaNotifySelectionTransformFinished();
+     m_canvas->updateCanvas();
+     m_actionConnections.clear();
+     KisTool::deactivate();
+@@ -1025,6 +1026,7 @@ void KisToolTransform::requestRedoDuringStroke()
+ void KisToolTransform::requestStrokeEnd()
+ {
+     endStroke();
++    novaNotifySelectionTransformFinished();
+ }
+ 
+ void KisToolTransform::requestStrokeCancellation()
+@@ -1034,6 +1036,16 @@ void KisToolTransform::requestStrokeCancellation()
+     } else {
+         slotCancelTransform();
+     }
++    novaNotifySelectionTransformFinished();
++}
++
++void KisToolTransform::novaNotifySelectionTransformFinished()
++{
++    // Krita Nova (patch 118): Edit Selection gives back the layer and tool
++    KisCanvas2 *kisCanvas = dynamic_cast<KisCanvas2*>(canvas());
++    if (kisCanvas && kisCanvas->viewManager() && kisCanvas->viewManager()->selectionManager()) {
++        kisCanvas->viewManager()->selectionManager()->novaSelectionTransformFinished();
++    }
+ }
+ 
+ void KisToolTransform::requestImageRecalculation()
+@@ -1414,6 +1426,7 @@ void KisToolTransform::slotApplyTransform()
+ {
+     KisCursorOverrideLock cursorLock(KisCursor::waitCursor());
+     endStroke();
++    novaNotifySelectionTransformFinished();
+ }
+ 
+ void KisToolTransform::slotResetTransform(ToolTransformArgs::TransformMode mode)
+diff --git a/plugins/tools/tool_transform2/kis_tool_transform.h b/plugins/tools/tool_transform2/kis_tool_transform.h
+index 4ddbe14..3fda939 100644
+--- a/plugins/tools/tool_transform2/kis_tool_transform.h
++++ b/plugins/tools/tool_transform2/kis_tool_transform.h
+@@ -251,6 +251,9 @@ public Q_SLOTS:
+     void convexHullCalculationRequested();
+     void slotConvexHullCalculated(QPolygon hull, void *strokeStrategyCookie);
+ 
++    /// Krita Nova (patch 118): tells Edit Selection that a transform ended
++    void novaNotifySelectionTransformFinished();
++
+ private:
+     QScopedPointer<QMenu> m_contextMenu;
+ 
