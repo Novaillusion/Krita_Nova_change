@@ -17,10 +17,10 @@ The list keeps the combo box's own item drawing (its delegate is wrapped);
 an event filter on the list's viewport, installed after the combo box's
 own, takes the clicks on the button.
 diff --git a/libs/resourcewidgets/KisTagChooserWidget.cpp b/libs/resourcewidgets/KisTagChooserWidget.cpp
-index 44ab92b..b9bcf62 100644
+index 44ab92b..f25af9f 100644
 --- a/libs/resourcewidgets/KisTagChooserWidget.cpp
 +++ b/libs/resourcewidgets/KisTagChooserWidget.cpp
-@@ -29,6 +29,162 @@
+@@ -29,6 +29,163 @@
  
  #include "KisTagToolButton.h"
  #include <KisTagResourceModel.h>
@@ -30,6 +30,7 @@ index 44ab92b..b9bcf62 100644
 +#include <QAbstractItemView>
 +#include <QMouseEvent>
 +#include <QPainter>
++#include <QPointer>
 +#include <QPushButton>
 +#include <QStyledItemDelegate>
 +#include <QTimer>
@@ -116,7 +117,7 @@ index 44ab92b..b9bcf62 100644
 +        }
 +    }
 +
-+    QAbstractItemDelegate *m_base;
++    QPointer<QAbstractItemDelegate> m_base;
 +    std::function<bool(const QModelIndex &)> m_deletable;
 +};
 +
@@ -183,7 +184,7 @@ index 44ab92b..b9bcf62 100644
  
  class Q_DECL_HIDDEN KisTagChooserWidget::Private
  {
-@@ -65,6 +221,26 @@ KisTagChooserWidget::KisTagChooserWidget(KisTagModel *model, QString resourceTyp
+@@ -65,6 +222,28 @@ KisTagChooserWidget::KisTagChooserWidget(KisTagModel *model, QString resourceTyp
      d->allTagsModel.reset(new KisTagModel(resourceType));
      d->allTagsModel->setTagFilter(KisTagModel::ShowAllTags);
  
@@ -196,7 +197,9 @@ index 44ab92b..b9bcf62 100644
 +        };
 +        NovaTagTrashDelegate *delegate =
 +                new NovaTagTrashDelegate(d->comboBox->itemDelegate(), deletable, d->comboBox);
-+        d->comboBox->setItemDelegate(delegate);
++        // on the list itself: QComboBox::setItemDelegate() deletes the
++        // delegate it replaces, which this one still draws with
++        view->setItemDelegate(delegate);
 +        view->setMouseTracking(true);
 +        view->viewport()->installEventFilter(new NovaTagTrashFilter(view, delegate, deletable,
 +            [this](const QModelIndex &index) {
@@ -210,7 +213,7 @@ index 44ab92b..b9bcf62 100644
      QGridLayout* comboLayout = new QGridLayout(this);
  
      comboLayout->addWidget(d->comboBox, 0, 0);
-@@ -121,6 +297,81 @@ void KisTagChooserWidget::tagToolDeleteCurrentTag()
+@@ -121,6 +300,81 @@ void KisTagChooserWidget::tagToolDeleteCurrentTag()
      }
  }
  
