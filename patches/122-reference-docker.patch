@@ -1,0 +1,866 @@
+Krita Nova 122 - Reference docker (a side panel for reference images)
+
+A new docker, Settings > Dockers > Reference (id NovaReference, hidden at
+first), like Clip Studio Paint's Sub View: reference images beside the
+canvas instead of on it.
+
+- one row: the image list, Add (from files; several at once), Paste (an
+  image or image files from the clipboard), Remove, then Fit, Flip
+  horizontally and Pick colors; 26 px buttons, 4 px apart, 8 px margins
+- the view has its own zoom and pan: drag with the mouse, pen or one
+  finger to pan, wheel or two fingers to zoom (around the pointer or the
+  fingers), double-click to fit; smooth when shrunk, sharp pixels from 2x
+- Pick colors (or Ctrl/Alt + click, or a finger in pick mode) sets the
+  foreground color, while pressing or dragging
+- images and image files can be dropped on it
+
+Images are copied into Krita's data folder (nova-references/) as PNG, so
+they stay when the original moves and after a restart, on Android too; the
+list, names and the shown image are kept in kritarc ([NovaReference]).
+Removing an image deletes its copy.
+
+Plugin: plugins/dockers/referencedocker (kritanovareferencedocker).
+diff --git a/plugins/dockers/CMakeLists.txt b/plugins/dockers/CMakeLists.txt
+--- a/plugins/dockers/CMakeLists.txt
++++ b/plugins/dockers/CMakeLists.txt
+@@ -32,3 +32,4 @@
+ add_subdirectory(widegamutcolorselector)
+ add_subdirectory(brushhud)
+ add_subdirectory(textproperties)
++add_subdirectory(referencedocker) # Krita Nova (patch 122)
+diff --git a/plugins/dockers/referencedocker/CMakeLists.txt b/plugins/dockers/referencedocker/CMakeLists.txt
+new file mode 100644
+--- /dev/null
++++ b/plugins/dockers/referencedocker/CMakeLists.txt
+@@ -0,0 +1,10 @@
++# Krita Nova (patch 122): the Reference docker
++set(kritanovareferencedocker_SOURCES
++  NovaReferencePlugin.cpp
++  NovaReferenceDocker.cpp
++  NovaReferenceView.cpp
++  )
++
++kis_add_library(kritanovareferencedocker MODULE ${kritanovareferencedocker_SOURCES})
++target_link_libraries(kritanovareferencedocker kritaimage kritaui)
++install(TARGETS kritanovareferencedocker DESTINATION ${KRITA_PLUGIN_INSTALL_DIR})
+diff --git a/plugins/dockers/referencedocker/kritanovareferencedocker.json b/plugins/dockers/referencedocker/kritanovareferencedocker.json
+new file mode 100644
+--- /dev/null
++++ b/plugins/dockers/referencedocker/kritanovareferencedocker.json
+@@ -0,0 +1,9 @@
++{
++    "Id": "Krita Nova Reference Docker plugin",
++    "Type": "Service",
++    "X-KDE-Library": "kritanovareferencedocker",
++    "X-KDE-ServiceTypes": [
++        "Krita/Dock"
++    ],
++    "X-Krita-Version": "28"
++}
+diff --git a/plugins/dockers/referencedocker/NovaReferencePlugin.h b/plugins/dockers/referencedocker/NovaReferencePlugin.h
+new file mode 100644
+--- /dev/null
++++ b/plugins/dockers/referencedocker/NovaReferencePlugin.h
+@@ -0,0 +1,21 @@
++/*
++ *  SPDX-FileCopyrightText: 2026 Krita Nova
++ *
++ *  SPDX-License-Identifier: GPL-2.0-or-later
++ */
++#ifndef NOVAREFERENCEPLUGIN_H
++#define NOVAREFERENCEPLUGIN_H
++
++#include <QObject>
++#include <QVariant>
++
++/// Krita Nova (patch 122): registers the Reference docker.
++class NovaReferencePlugin : public QObject
++{
++    Q_OBJECT
++public:
++    NovaReferencePlugin(QObject *parent, const QVariantList &);
++    ~NovaReferencePlugin() override;
++};
++
++#endif
+diff --git a/plugins/dockers/referencedocker/NovaReferencePlugin.cpp b/plugins/dockers/referencedocker/NovaReferencePlugin.cpp
+new file mode 100644
+--- /dev/null
++++ b/plugins/dockers/referencedocker/NovaReferencePlugin.cpp
+@@ -0,0 +1,54 @@
++/*
++ *  SPDX-FileCopyrightText: 2026 Krita Nova
++ *
++ *  SPDX-License-Identifier: GPL-2.0-or-later
++ */
++#include "NovaReferencePlugin.h"
++
++#include <kpluginfactory.h>
++
++#include <KoDockFactoryBase.h>
++#include <KoDockRegistry.h>
++
++#include "NovaReferenceDocker.h"
++
++K_PLUGIN_FACTORY_WITH_JSON(NovaReferencePluginFactory, "kritanovareferencedocker.json",
++                           registerPlugin<NovaReferencePlugin>();)
++
++class NovaReferenceDockFactory : public KoDockFactoryBase
++{
++public:
++    QString id() const override
++    {
++        return QStringLiteral("NovaReference");
++    }
++
++    virtual Qt::DockWidgetArea defaultDockWidgetArea() const
++    {
++        return Qt::RightDockWidgetArea;
++    }
++
++    QDockWidget *createDockWidget() override
++    {
++        NovaReferenceDocker *dock = new NovaReferenceDocker();
++        dock->setObjectName(id());
++        return dock;
++    }
++
++    DockPosition defaultDockPosition() const override
++    {
++        return DockMinimized;
++    }
++};
++
++NovaReferencePlugin::NovaReferencePlugin(QObject *parent, const QVariantList &)
++    : QObject(parent)
++{
++    KoDockRegistry::instance()->add(new NovaReferenceDockFactory());
++}
++
++NovaReferencePlugin::~NovaReferencePlugin()
++{
++}
++
++#include "NovaReferencePlugin.moc"
+diff --git a/plugins/dockers/referencedocker/NovaReferenceDocker.h b/plugins/dockers/referencedocker/NovaReferenceDocker.h
+new file mode 100644
+--- /dev/null
++++ b/plugins/dockers/referencedocker/NovaReferenceDocker.h
+@@ -0,0 +1,69 @@
++/*
++ *  SPDX-FileCopyrightText: 2026 Krita Nova
++ *
++ *  SPDX-License-Identifier: GPL-2.0-or-later
++ */
++#ifndef NOVAREFERENCEDOCKER_H
++#define NOVAREFERENCEDOCKER_H
++
++#include <QDockWidget>
++#include <QPointer>
++#include <QStringList>
++
++#include <KoCanvasObserverBase.h>
++
++class QComboBox;
++class QToolButton;
++class KoCanvasBase;
++class NovaReferenceView;
++
++/**
++ * Krita Nova (patch 122): a Reference panel, like Clip Studio Paint's Sub
++ * View: reference images in a docker beside the canvas, each with its own
++ * zoom and pan, and a color picker that sets the foreground color.
++ *
++ * Images are copied into Krita's data folder (nova-references/) as PNG, so
++ * they stay when the original moves or Krita restarts (on Android too); the
++ * list and the shown one are kept in kritarc ([NovaReference]).
++ */
++class NovaReferenceDocker : public QDockWidget, public KoCanvasObserverBase
++{
++    Q_OBJECT
++public:
++    NovaReferenceDocker();
++    ~NovaReferenceDocker() override;
++
++    QString observerName() override { return QStringLiteral("NovaReferenceDocker"); }
++    void setCanvas(KoCanvasBase *canvas) override;
++    void unsetCanvas() override;
++
++private Q_SLOTS:
++    void addFromFile();
++    void pasteImage();
++    void removeCurrent();
++    void showImage(int index);
++    void setForeground(const QColor &color);
++    void addDropped(const QStringList &paths, const QImage &image);
++
++private:
++    QString folder() const;
++    /// copies the image into the folder; returns false when it can't be read
++    bool addImage(const QImage &image, const QString &name);
++    void loadList();
++    void saveList();
++    void refreshCombo(int select);
++    void updateButtons();
++
++    NovaReferenceView *m_view {nullptr};
++    QComboBox *m_combo {nullptr};
++    QToolButton *m_remove {nullptr};
++    QToolButton *m_fit {nullptr};
++    QToolButton *m_flip {nullptr};
++    QToolButton *m_pick {nullptr};
++
++    QStringList m_files; ///< file names in folder(), in list order
++    QStringList m_names; ///< what the list shows
++    QPointer<KoCanvasBase> m_canvas;
++};
++
++#endif
+diff --git a/plugins/dockers/referencedocker/NovaReferenceDocker.cpp b/plugins/dockers/referencedocker/NovaReferenceDocker.cpp
+new file mode 100644
+--- /dev/null
++++ b/plugins/dockers/referencedocker/NovaReferenceDocker.cpp
+@@ -0,0 +1,261 @@
++/*
++ *  SPDX-FileCopyrightText: 2026 Krita Nova
++ *
++ *  SPDX-License-Identifier: GPL-2.0-or-later
++ */
++#include "NovaReferenceDocker.h"
++
++#include <QApplication>
++#include <QClipboard>
++#include <QComboBox>
++#include <QDateTime>
++#include <QDir>
++#include <QFileInfo>
++#include <QHBoxLayout>
++#include <QImageReader>
++#include <QMessageBox>
++#include <QMimeData>
++#include <QSignalBlocker>
++#include <QFile>
++#include <QStandardPaths>
++#include <QToolButton>
++#include <QUrl>
++#include <QVBoxLayout>
++
++#include <KConfigGroup>
++#include <KSharedConfig>
++#include <klocalizedstring.h>
++
++#include <KoCanvasBase.h>
++#include <KoCanvasResourceProvider.h>
++#include <KoColor.h>
++#include <KoColorSpaceRegistry.h>
++#include <KoFileDialog.h>
++#include <KoIcon.h>
++
++#include "NovaReferenceView.h"
++
++namespace {
++const char CONFIG_GROUP[] = "NovaReference";
++const int BUTTON_SIZE = 26;
++
++QToolButton *makeButton(QWidget *parent, const char *icon, const QString &tip, bool checkable = false)
++{
++    QToolButton *button = new QToolButton(parent);
++    button->setIcon(KisIconUtils::loadIcon(icon));
++    button->setToolTip(tip);
++    button->setAutoRaise(true);
++    button->setCheckable(checkable);
++    button->setFixedSize(BUTTON_SIZE, BUTTON_SIZE);
++    button->setIconSize(QSize(16, 16));
++    return button;
++}
++}
++
++NovaReferenceDocker::NovaReferenceDocker()
++    : QDockWidget(i18nc("@title:window", "Reference"))
++{
++    QWidget *page = new QWidget(this);
++    QVBoxLayout *layout = new QVBoxLayout(page);
++    layout->setContentsMargins(8, 8, 8, 8);
++    layout->setSpacing(8);
++
++    // the image list and its buttons, one row
++    QHBoxLayout *bar = new QHBoxLayout();
++    bar->setSpacing(4);
++    m_combo = new QComboBox(page);
++    m_combo->setMinimumHeight(BUTTON_SIZE);
++    m_combo->setSizeAdjustPolicy(QComboBox::AdjustToMinimumContentsLengthWithIcon);
++    m_combo->setMinimumContentsLength(6);
++    m_combo->setToolTip(i18nc("@info:tooltip", "Reference image"));
++    bar->addWidget(m_combo, 1);
++
++    QToolButton *add = makeButton(page, "list-add", i18nc("@info:tooltip", "Add a reference image from a file"));
++    QToolButton *paste = makeButton(page, "edit-paste", i18nc("@info:tooltip", "Paste an image as a reference"));
++    m_remove = makeButton(page, "edit-delete", i18nc("@info:tooltip", "Remove this reference image"));
++    m_fit = makeButton(page, "zoom-fit", i18nc("@info:tooltip", "Fit the image (or double-click it)"));
++    m_flip = makeButton(page, "transform_icons_mirror_x", i18nc("@info:tooltip", "Flip horizontally"), true);
++    m_pick = makeButton(page, "krita_tool_color_sampler",
++                        i18nc("@info:tooltip", "Pick colors from the image (or hold Ctrl or Alt)"), true);
++    bar->addWidget(add);
++    bar->addWidget(paste);
++    bar->addWidget(m_remove);
++    bar->addSpacing(4);
++    bar->addWidget(m_fit);
++    bar->addWidget(m_flip);
++    bar->addWidget(m_pick);
++    layout->addLayout(bar);
++
++    m_view = new NovaReferenceView(page);
++    layout->addWidget(m_view, 1);
++    setWidget(page);
++
++    connect(add, SIGNAL(clicked()), SLOT(addFromFile()));
++    connect(paste, SIGNAL(clicked()), SLOT(pasteImage()));
++    connect(m_remove, SIGNAL(clicked()), SLOT(removeCurrent()));
++    connect(m_fit, &QToolButton::clicked, m_view, &NovaReferenceView::fit);
++    connect(m_flip, &QToolButton::toggled, m_view, &NovaReferenceView::setFlipped);
++    connect(m_pick, &QToolButton::toggled, m_view, &NovaReferenceView::setPickMode);
++    connect(m_combo, SIGNAL(currentIndexChanged(int)), SLOT(showImage(int)));
++    connect(m_view, SIGNAL(colorPicked(QColor)), SLOT(setForeground(QColor)));
++    connect(m_view, SIGNAL(dropped(QStringList,QImage)), SLOT(addDropped(QStringList,QImage)));
++
++    loadList();
++}
++
++NovaReferenceDocker::~NovaReferenceDocker()
++{
++}
++
++void NovaReferenceDocker::setCanvas(KoCanvasBase *canvas)
++{
++    m_canvas = canvas;
++}
++
++void NovaReferenceDocker::unsetCanvas()
++{
++    m_canvas = nullptr;
++}
++
++QString NovaReferenceDocker::folder() const
++{
++    const QString path = QStandardPaths::writableLocation(QStandardPaths::AppDataLocation)
++            + QStringLiteral("/nova-references");
++    QDir().mkpath(path);
++    return path;
++}
++
++void NovaReferenceDocker::loadList()
++{
++    KConfigGroup group = KSharedConfig::openConfig()->group(CONFIG_GROUP);
++    const QStringList files = group.readEntry("files", QStringList());
++    const QStringList names = group.readEntry("names", QStringList());
++    const QDir dir(folder());
++    m_files.clear();
++    m_names.clear();
++    for (int i = 0; i < files.size(); i++) {
++        if (dir.exists(files.at(i))) {
++            m_files << files.at(i);
++            m_names << (i < names.size() && !names.at(i).isEmpty() ? names.at(i) : files.at(i));
++        }
++    }
++    refreshCombo(qBound(-1, group.readEntry("current", 0), m_files.size() - 1));
++}
++
++void NovaReferenceDocker::saveList()
++{
++    KConfigGroup group = KSharedConfig::openConfig()->group(CONFIG_GROUP);
++    group.writeEntry("files", m_files);
++    group.writeEntry("names", m_names);
++    group.writeEntry("current", m_combo->currentIndex());
++}
++
++void NovaReferenceDocker::refreshCombo(int select)
++{
++    {
++        QSignalBlocker blocker(m_combo);
++        m_combo->clear();
++        m_combo->addItems(m_names);
++        m_combo->setCurrentIndex(select);
++    }
++    showImage(m_combo->currentIndex());
++}
++
++void NovaReferenceDocker::showImage(int index)
++{
++    QImage image;
++    if (index >= 0 && index < m_files.size()) {
++        image.load(QDir(folder()).filePath(m_files.at(index)));
++    }
++    m_view->setImage(image);
++    updateButtons();
++    saveList();
++}
++
++void NovaReferenceDocker::updateButtons()
++{
++    const bool has = m_view->hasImage();
++    m_remove->setEnabled(m_combo->currentIndex() >= 0);
++    m_fit->setEnabled(has);
++    m_flip->setEnabled(has);
++    m_pick->setEnabled(has);
++    m_combo->setEnabled(!m_files.isEmpty());
++}
++
++bool NovaReferenceDocker::addImage(const QImage &image, const QString &name)
++{
++    if (image.isNull()) return false;
++    const QString file = QStringLiteral("ref-%1.png").arg(QDateTime::currentMSecsSinceEpoch());
++    if (!image.save(QDir(folder()).filePath(file), "PNG")) return false;
++    m_files << file;
++    m_names << name;
++    refreshCombo(m_files.size() - 1);
++    return true;
++}
++
++void NovaReferenceDocker::addFromFile()
++{
++    KoFileDialog dialog(this, KoFileDialog::OpenFiles, "NovaReferenceImages");
++    dialog.setCaption(i18nc("@title:window", "Add Reference Images"));
++    dialog.setImageFilters();
++    const QStringList paths = dialog.filenames();
++    addDropped(paths, QImage());
++}
++
++void NovaReferenceDocker::addDropped(const QStringList &paths, const QImage &image)
++{
++    QStringList failed;
++    Q_FOREACH (const QString &path, paths) {
++        QImageReader reader(path);
++        reader.setAutoTransform(true);
++        const QImage loaded = reader.read();
++        QString name = QFileInfo(path).completeBaseName();
++        if (name.isEmpty()) name = QUrl(path).fileName();
++        if (name.isEmpty()) name = i18nc("Reference image name", "Image");
++        if (!addImage(loaded, name)) failed << path;
++    }
++    if (paths.isEmpty() && !image.isNull()) {
++        addImage(image, i18nc("Reference image name", "Dropped image"));
++    }
++    if (!failed.isEmpty()) {
++        QMessageBox::warning(this, i18nc("@title:window", "Reference"),
++                             i18nc("@info", "These images could not be opened:\n%1", failed.join("\n")));
++    }
++}
++
++void NovaReferenceDocker::pasteImage()
++{
++    const QMimeData *data = QApplication::clipboard()->mimeData();
++    QImage image;
++    if (data && data->hasImage()) {
++        image = qvariant_cast<QImage>(data->imageData());
++    }
++    if (image.isNull() && data && data->hasUrls()) {
++        QStringList paths;
++        Q_FOREACH (const QUrl &url, data->urls()) {
++            paths << (url.isLocalFile() ? url.toLocalFile() : url.toString());
++        }
++        addDropped(paths, QImage());
++        return;
++    }
++    if (!addImage(image, i18nc("Reference image name", "Pasted image"))) {
++        QMessageBox::information(this, i18nc("@title:window", "Reference"),
++                                 i18nc("@info", "The clipboard has no image."));
++    }
++}
++
++void NovaReferenceDocker::removeCurrent()
++{
++    const int index = m_combo->currentIndex();
++    if (index < 0 || index >= m_files.size()) return;
++    QFile::remove(QDir(folder()).filePath(m_files.at(index)));
++    m_files.removeAt(index);
++    m_names.removeAt(index);
++    refreshCombo(qMin(index, m_files.size() - 1));
++}
++
++void NovaReferenceDocker::setForeground(const QColor &color)
++{
++    if (!m_canvas || !m_canvas->resourceManager()) return;
++    m_canvas->resourceManager()->setForegroundColor(KoColor(color, KoColorSpaceRegistry::instance()->rgb8()));
++}
+diff --git a/plugins/dockers/referencedocker/NovaReferenceView.h b/plugins/dockers/referencedocker/NovaReferenceView.h
+new file mode 100644
+--- /dev/null
++++ b/plugins/dockers/referencedocker/NovaReferenceView.h
+@@ -0,0 +1,83 @@
++/*
++ *  SPDX-FileCopyrightText: 2026 Krita Nova
++ *
++ *  SPDX-License-Identifier: GPL-2.0-or-later
++ */
++#ifndef NOVAREFERENCEVIEW_H
++#define NOVAREFERENCEVIEW_H
++
++#include <QImage>
++#include <QPointF>
++#include <QWidget>
++
++/**
++ * Krita Nova (patch 122): shows one reference image with its own zoom and
++ * pan, like a second small canvas.
++ *
++ * - drag (mouse, pen, one finger) pans; the wheel or two fingers zoom;
++ *   double-click fits the image
++ * - in pick mode, or with Ctrl or Alt held, a press or drag picks the color
++ *   under the pointer (colorPicked)
++ * - images and image files can be dropped on it (dropped)
++ */
++class NovaReferenceView : public QWidget
++{
++    Q_OBJECT
++public:
++    explicit NovaReferenceView(QWidget *parent = nullptr);
++
++    void setImage(const QImage &image);
++    bool hasImage() const;
++
++    void setPickMode(bool on);
++    bool pickMode() const;
++
++    void setFlipped(bool on);
++    bool flipped() const;
++
++    /// The whole image in view, centred.
++    void fit();
++
++Q_SIGNALS:
++    void colorPicked(const QColor &color);
++    /// a file path or URL, or an image, dropped on the view
++    void dropped(const QStringList &paths, const QImage &image);
++
++protected:
++    void paintEvent(QPaintEvent *event) override;
++    void resizeEvent(QResizeEvent *event) override;
++    void wheelEvent(QWheelEvent *event) override;
++    void mousePressEvent(QMouseEvent *event) override;
++    void mouseMoveEvent(QMouseEvent *event) override;
++    void mouseReleaseEvent(QMouseEvent *event) override;
++    void mouseDoubleClickEvent(QMouseEvent *event) override;
++    bool event(QEvent *event) override;
++    void dragEnterEvent(QDragEnterEvent *event) override;
++    void dropEvent(QDropEvent *event) override;
++
++private:
++    /// view position -> image pixel (may be outside the image)
++    QPointF toImage(const QPointF &viewPos) const;
++    void zoomAt(const QPointF &viewPos, qreal factor);
++    void pickAt(const QPointF &viewPos);
++    void clampOffset();
++
++    QImage m_image;
++    qreal m_zoom {1.0};
++    QPointF m_center;       ///< the image point at the view's centre
++    bool m_fitted {true};   ///< keeps fitting when the view is resized
++    bool m_flipped {false};
++    bool m_pickMode {false};
++
++    enum Drag { NoDrag, Panning, Picking };
++    Drag m_drag {NoDrag};
++    QPointF m_lastPos;
++
++    // two-finger pinch
++    bool m_pinching {false};
++    qreal m_pinchStartDistance {0};
++    qreal m_pinchStartZoom {1.0};
++    QPointF m_pinchLastMid;
++};
++
++#endif
+diff --git a/plugins/dockers/referencedocker/NovaReferenceView.cpp b/plugins/dockers/referencedocker/NovaReferenceView.cpp
+new file mode 100644
+--- /dev/null
++++ b/plugins/dockers/referencedocker/NovaReferenceView.cpp
+@@ -0,0 +1,289 @@
++/*
++ *  SPDX-FileCopyrightText: 2026 Krita Nova
++ *
++ *  SPDX-License-Identifier: GPL-2.0-or-later
++ */
++#include "NovaReferenceView.h"
++
++#include <QDragEnterEvent>
++#include <QDropEvent>
++#include <QLineF>
++#include <QMimeData>
++#include <QMouseEvent>
++#include <QPainter>
++#include <QTouchEvent>
++#include <QUrl>
++#include <QWheelEvent>
++
++#include <klocalizedstring.h>
++
++#include <cmath>
++
++namespace {
++const qreal MIN_ZOOM = 0.02;
++const qreal MAX_ZOOM = 32.0;
++}
++
++NovaReferenceView::NovaReferenceView(QWidget *parent)
++    : QWidget(parent)
++{
++    setAttribute(Qt::WA_AcceptTouchEvents);
++    setAcceptDrops(true);
++    setMouseTracking(true);
++    setMinimumSize(80, 80);
++    setFocusPolicy(Qt::ClickFocus);
++}
++
++void NovaReferenceView::setImage(const QImage &image)
++{
++    m_image = image;
++    if (m_flipped && !m_image.isNull()) {
++        m_image = m_image.mirrored(true, false);
++    }
++    fit();
++}
++
++bool NovaReferenceView::hasImage() const
++{
++    return !m_image.isNull();
++}
++
++void NovaReferenceView::setPickMode(bool on)
++{
++    m_pickMode = on;
++    setCursor(on ? Qt::CrossCursor : Qt::ArrowCursor);
++}
++
++bool NovaReferenceView::pickMode() const
++{
++    return m_pickMode;
++}
++
++void NovaReferenceView::setFlipped(bool on)
++{
++    if (m_flipped == on) return;
++    m_flipped = on;
++    if (!m_image.isNull()) {
++        m_image = m_image.mirrored(true, false);
++        m_center.setX(m_image.width() - m_center.x());
++    }
++    update();
++}
++
++bool NovaReferenceView::flipped() const
++{
++    return m_flipped;
++}
++
++void NovaReferenceView::fit()
++{
++    m_fitted = true;
++    if (m_image.isNull() || width() <= 0 || height() <= 0) {
++        update();
++        return;
++    }
++    m_zoom = qBound(MIN_ZOOM,
++                    0.96 * qMin(qreal(width()) / m_image.width(), qreal(height()) / m_image.height()),
++                    MAX_ZOOM);
++    m_center = QPointF(m_image.width() / 2.0, m_image.height() / 2.0);
++    update();
++}
++
++QPointF NovaReferenceView::toImage(const QPointF &viewPos) const
++{
++    const QPointF viewCenter(width() / 2.0, height() / 2.0);
++    return m_center + (viewPos - viewCenter) / m_zoom;
++}
++
++void NovaReferenceView::zoomAt(const QPointF &viewPos, qreal factor)
++{
++    if (m_image.isNull()) return;
++    const QPointF before = toImage(viewPos);
++    m_zoom = qBound(MIN_ZOOM, m_zoom * factor, MAX_ZOOM);
++    const QPointF after = toImage(viewPos);
++    m_center += before - after; // the point under the pointer stays put
++    m_fitted = false;
++    clampOffset();
++    update();
++}
++
++void NovaReferenceView::clampOffset()
++{
++    if (m_image.isNull()) return;
++    m_center.setX(qBound(0.0, m_center.x(), qreal(m_image.width())));
++    m_center.setY(qBound(0.0, m_center.y(), qreal(m_image.height())));
++}
++
++void NovaReferenceView::pickAt(const QPointF &viewPos)
++{
++    if (m_image.isNull()) return;
++    const QPointF p = toImage(viewPos);
++    const int x = int(std::floor(p.x()));
++    const int y = int(std::floor(p.y()));
++    if (x < 0 || y < 0 || x >= m_image.width() || y >= m_image.height()) return;
++    QColor color = m_image.pixelColor(x, y);
++    color.setAlpha(255);
++    Q_EMIT colorPicked(color);
++}
++
++void NovaReferenceView::paintEvent(QPaintEvent *)
++{
++    QPainter painter(this);
++    painter.fillRect(rect(), palette().color(QPalette::Base).darker(115));
++
++    if (m_image.isNull()) {
++        painter.setPen(palette().color(QPalette::Text));
++        QRect textRect = rect().adjusted(12, 12, -12, -12);
++        painter.drawText(textRect, Qt::AlignCenter | Qt::TextWordWrap,
++                         i18nc("@info", "Add a reference image with +, paste one, or drop an image here."));
++        return;
++    }
++
++    // smooth when shrinking, sharp pixels when zoomed in
++    painter.setRenderHint(QPainter::SmoothPixmapTransform, m_zoom < 2.0);
++    painter.translate(width() / 2.0, height() / 2.0);
++    painter.scale(m_zoom, m_zoom);
++    painter.translate(-m_center);
++    painter.drawImage(QPointF(0, 0), m_image);
++}
++
++void NovaReferenceView::resizeEvent(QResizeEvent *event)
++{
++    QWidget::resizeEvent(event);
++    if (m_fitted) fit();
++}
++
++void NovaReferenceView::wheelEvent(QWheelEvent *event)
++{
++    const qreal steps = event->angleDelta().y() / 120.0;
++    if (qFuzzyIsNull(steps)) return;
++    zoomAt(event->position(), std::pow(1.15, steps));
++    event->accept();
++}
++
++void NovaReferenceView::mousePressEvent(QMouseEvent *event)
++{
++    if (event->button() != Qt::LeftButton && event->button() != Qt::MiddleButton) {
++        QWidget::mousePressEvent(event);
++        return;
++    }
++    const bool pick = event->button() == Qt::LeftButton
++            && (m_pickMode || (event->modifiers() & (Qt::ControlModifier | Qt::AltModifier)));
++    m_drag = pick ? Picking : Panning;
++    m_lastPos = event->localPos();
++    if (pick) pickAt(event->localPos());
++    else setCursor(Qt::ClosedHandCursor);
++    event->accept();
++}
++
++void NovaReferenceView::mouseMoveEvent(QMouseEvent *event)
++{
++    if (m_drag == Panning) {
++        m_center -= (event->localPos() - m_lastPos) / m_zoom;
++        m_lastPos = event->localPos();
++        m_fitted = false;
++        clampOffset();
++        update();
++    } else if (m_drag == Picking) {
++        pickAt(event->localPos());
++    }
++    event->accept();
++}
++
++void NovaReferenceView::mouseReleaseEvent(QMouseEvent *event)
++{
++    if (m_drag == Panning) {
++        setCursor(m_pickMode ? Qt::CrossCursor : Qt::ArrowCursor);
++    }
++    m_drag = NoDrag;
++    event->accept();
++}
++
++void NovaReferenceView::mouseDoubleClickEvent(QMouseEvent *event)
++{
++    if (!m_pickMode) fit();
++    event->accept();
++}
++
++bool NovaReferenceView::event(QEvent *event)
++{
++    switch (event->type()) {
++    case QEvent::TouchBegin:
++    case QEvent::TouchUpdate:
++    case QEvent::TouchEnd:
++    case QEvent::TouchCancel: {
++        QTouchEvent *touch = static_cast<QTouchEvent *>(event);
++        const QList<QTouchEvent::TouchPoint> points = touch->touchPoints();
++        if (event->type() == QEvent::TouchEnd || event->type() == QEvent::TouchCancel) {
++            m_pinching = false;
++            m_drag = NoDrag;
++            event->accept();
++            return true;
++        }
++        if (points.size() >= 2) {
++            // two fingers: zoom around their middle, and pan with it
++            const QPointF a = points.at(0).pos();
++            const QPointF b = points.at(1).pos();
++            const QPointF mid = (a + b) / 2.0;
++            const qreal distance = QLineF(a, b).length();
++            if (!m_pinching) {
++                m_pinching = true;
++                m_drag = NoDrag;
++                m_pinchStartDistance = qMax<qreal>(1.0, distance);
++                m_pinchStartZoom = m_zoom;
++                m_pinchLastMid = mid;
++            } else if (!m_image.isNull()) {
++                const QPointF anchor = toImage(m_pinchLastMid);
++                m_zoom = qBound(MIN_ZOOM, m_pinchStartZoom * distance / m_pinchStartDistance, MAX_ZOOM);
++                // the image point that was under the fingers' middle follows it
++                const QPointF viewCenter(width() / 2.0, height() / 2.0);
++                m_center = anchor - (mid - viewCenter) / m_zoom;
++                m_pinchLastMid = mid;
++                m_fitted = false;
++                clampOffset();
++                update();
++            }
++        } else if (points.size() == 1 && !m_pinching) {
++            const QPointF pos = points.at(0).pos();
++            if (event->type() == QEvent::TouchBegin) {
++                m_drag = m_pickMode ? Picking : Panning;
++                m_lastPos = pos;
++                if (m_pickMode) pickAt(pos);
++            } else if (m_drag == Panning) {
++                m_center -= (pos - m_lastPos) / m_zoom;
++                m_lastPos = pos;
++                m_fitted = false;
++                clampOffset();
++                update();
++            } else if (m_drag == Picking) {
++                pickAt(pos);
++            }
++        }
++        event->accept();
++        return true;
++    }
++    default:
++        return QWidget::event(event);
++    }
++}
++
++void NovaReferenceView::dragEnterEvent(QDragEnterEvent *event)
++{
++    if (event->mimeData()->hasUrls() || event->mimeData()->hasImage()) {
++        event->acceptProposedAction();
++    }
++}
++
++void NovaReferenceView::dropEvent(QDropEvent *event)
++{
++    QStringList paths;
++    Q_FOREACH (const QUrl &url, event->mimeData()->urls()) {
++        paths << (url.isLocalFile() ? url.toLocalFile() : url.toString());
++    }
++    QImage image;
++    if (paths.isEmpty() && event->mimeData()->hasImage()) {
++        image = qvariant_cast<QImage>(event->mimeData()->imageData());
++    }
++    Q_EMIT dropped(paths, image);
++    event->acceptProposedAction();
++}
