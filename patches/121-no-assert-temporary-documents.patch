@@ -1,0 +1,38 @@
+Krita Nova 121 - no "image not freed" assert for temporary documents
+
+After copying a selection, quitting Krita on Windows showed
+SAFE ASSERT "!sanityCheckPointer.isValid()" (KisDocument.cpp). Windows asks
+for the clipboard's data as Krita quits; KisMimeData builds the copied
+pixels into a temporary document (KisPart::createTemporaryDocument(),
+"application/zip") and drops it, and its image outlives it for a moment.
+
+The check (and patch 48's diagnostic) now runs only for real documents, the
+ones with resource storages; temporary documents are made and dropped inside
+Krita and are not shown to the user.
+diff --git a/libs/ui/KisDocument.cpp b/libs/ui/KisDocument.cpp
+--- a/libs/ui/KisDocument.cpp
++++ b/libs/ui/KisDocument.cpp
+@@ -735,7 +735,9 @@
+         // Krita Nova (Windows): the image was not freed - something still holds
+         // it. Write what is known to krita-nova-diagnostics.log next to
+         // krita.log (krita.log itself is already closed when Krita quits).
+-        if (sanityCheckPointer.isValid()) {
++        // Krita Nova (patch 121): not for temporary documents (KisPart::
++        // createTemporaryDocument(), the only ones without resource storages)
++        if (sanityCheckPointer.isValid() && d->wasStorageAdded) {
+             KisImageSP stillAlive = sanityCheckPointer;
+             const int otherHolders = stillAlive ? stillAlive->refCount() - 1 : -1;
+             const bool stillIdle = stillAlive ? stillAlive->isIdle(true) : true;
+@@ -764,7 +766,11 @@
+ #endif
+ 
+         // check if the image has actually been deleted
+-        KIS_SAFE_ASSERT_RECOVER_NOOP(!sanityCheckPointer.isValid());
++        // Krita Nova (patch 121): only for real documents. A temporary one
++        // (KisPart::createTemporaryDocument()) is made and dropped inside
++        // Krita: the clipboard builds one when Windows takes over copied
++        // pixels as Krita quits, and its image can outlive it for a moment.
++        KIS_SAFE_ASSERT_RECOVER_NOOP(!d->wasStorageAdded || !sanityCheckPointer.isValid());
+     }
+ 
+     if (d->wasStorageAdded) {
