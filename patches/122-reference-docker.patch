@@ -41,7 +41,7 @@ new file mode 100644
 +  )
 +
 +kis_add_library(kritanovareferencedocker MODULE ${kritanovareferencedocker_SOURCES})
-+target_link_libraries(kritanovareferencedocker kritaimage kritaui)
++target_link_libraries(kritanovareferencedocker kritaimage kritaui kritaplugin)
 +install(TARGETS kritanovareferencedocker DESTINATION ${KRITA_PLUGIN_INSTALL_DIR})
 diff --git a/plugins/dockers/referencedocker/kritanovareferencedocker.json b/plugins/dockers/referencedocker/kritanovareferencedocker.json
 new file mode 100644
@@ -220,7 +220,7 @@ diff --git a/plugins/dockers/referencedocker/NovaReferenceDocker.cpp b/plugins/d
 new file mode 100644
 --- /dev/null
 +++ b/plugins/dockers/referencedocker/NovaReferenceDocker.cpp
-@@ -0,0 +1,261 @@
+@@ -0,0 +1,272 @@
 +/*
 + *  SPDX-FileCopyrightText: 2026 Krita Nova
 + *
@@ -255,6 +255,7 @@ new file mode 100644
 +#include <KoColorSpaceRegistry.h>
 +#include <KoFileDialog.h>
 +#include <KoIcon.h>
++#include <KisMimeDatabase.h>
 +
 +#include "NovaReferenceView.h"
 +
@@ -420,7 +421,17 @@ new file mode 100644
 +{
 +    KoFileDialog dialog(this, KoFileDialog::OpenFiles, "NovaReferenceImages");
 +    dialog.setCaption(i18nc("@title:window", "Add Reference Images"));
-+    dialog.setImageFilters();
++    // the image types Qt can read and Krita's file dialog knows (its own
++    // setImageFilters() makes up types like image/jpg, which it then can't
++    // find suffixes for: a SAFE ASSERT)
++    QStringList mimeTypes;
++    Q_FOREACH (const QByteArray &type, QImageReader::supportedMimeTypes()) {
++        const QString mime = QString::fromLatin1(type);
++        if (!mimeTypes.contains(mime) && !KisMimeDatabase::suffixesForMimeType(mime).isEmpty()) {
++            mimeTypes << mime;
++        }
++    }
++    dialog.setMimeTypeFilters(mimeTypes);
 +    const QStringList paths = dialog.filenames();
 +    addDropped(paths, QImage());
 +}
