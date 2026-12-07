@@ -1,0 +1,161 @@
+Krita Nova 123 - Easier to resize floating dockers on PC
+
+On PC, Qt only resized an undocked docker within its 1 px border, which
+was hard to hit with the mouse. The edge band that Android already had
+(patch 14) now works on PC too, narrower for a mouse:
+
+- 8 px along the left, right and bottom edges (the inside of the docker,
+  next to the border), 4 px at the top so the title bar still moves it
+- hovering the band shows the resize cursor (both arrows, or diagonal in
+  the corners); the border itself is drawn as before
+- a click in the band without moving still reaches the widget under it;
+  scroll bars along the edge keep scrolling
+- Android is unchanged (22 px band)
+
+diff --git a/libs/ui/KisTouchFriendlyStyle.h b/libs/ui/KisTouchFriendlyStyle.h
+--- a/libs/ui/KisTouchFriendlyStyle.h
++++ b/libs/ui/KisTouchFriendlyStyle.h
+@@ -54,6 +54,11 @@
+      */
+     static constexpr int FLOATING_DOCK_GRAB_EXTENT = 22;
+ 
++    /// The same band on PC (patch 123): Qt's own is only the 1 px border
++    static constexpr int FLOATING_DOCK_GRAB_EXTENT_DESKTOP = 8;
++    /// On PC, the part of the title bar's top edge that resizes instead of moving
++    static constexpr int FLOATING_DOCK_TOP_GRAB_DESKTOP = 4;
++
+     /// Width of scroll bars, wide enough to grab with a finger
+     static constexpr int SCROLL_BAR_EXTENT = 22;
+ 
+diff --git a/libs/ui/KisTouchFriendlyStyle.cpp b/libs/ui/KisTouchFriendlyStyle.cpp
+--- a/libs/ui/KisTouchFriendlyStyle.cpp
++++ b/libs/ui/KisTouchFriendlyStyle.cpp
+@@ -7,6 +7,7 @@
+ #include "KisTouchFriendlyStyle.h"
+ 
+ #include <QScrollBar>
++#include <QCursor>
+ #include <QApplication>
+ #include <QDockWidget>
+ #include <QMouseEvent>
+@@ -39,6 +40,10 @@
+  * along their edges. Qt's own QWidgetResizeHandler only reacts within 4 px of
+  * the edge, which a finger or a stylus can hardly hit. Being an application
+  * event filter, it sees presses before the docker's child widgets do.
++ *
++ * Krita Nova (patch 123): also on PC, where Qt's band is only the 1 px frame.
++ * There the band is narrower (a mouse is precise) and hovering it shows the
++ * resize cursor, so the bigger grab area needs no thicker border.
+  */
+ class FloatingDockResizer : public QObject
+ {
+@@ -60,6 +65,23 @@
+         if (m_replaying) return false;
+ 
+         switch (event->type()) {
++#ifndef Q_OS_ANDROID
++        case QEvent::Enter:
++            // Qt's resize handler already tracks the floating docker; make sure,
++            // so moves over children without tracking reach this filter
++            if (QDockWidget *dock = qobject_cast<QDockWidget *>(watched)) {
++                if (dock->isFloating() && dock->isWindow()) dock->setMouseTracking(true);
++            }
++            break;
++        case QEvent::Leave:
++            if (!m_dock && watched->isWidgetType() && static_cast<QWidget *>(watched)->isWindow()) {
++                setHoverEdges(None);
++            }
++            break;
++        case QEvent::ApplicationDeactivate:
++            if (!m_dock) setHoverEdges(None);
++            break;
++#endif
+         case QEvent::MouseButtonPress: {
+             if (m_dock) return true; // already resizing; swallow extra presses
+             QMouseEvent *e = static_cast<QMouseEvent *>(event);
+@@ -82,6 +104,16 @@
+             return true;
+         }
+         case QEvent::MouseMove:
++#ifndef Q_OS_ANDROID
++            if (!m_dock && watched->isWidgetType()
++                && !(static_cast<QMouseEvent *>(event)->buttons() & Qt::LeftButton)) {
++                // hover: the resize cursor over the grab band
++                QWidget *widget = static_cast<QWidget *>(watched);
++                QWidget *dock = isInScrollBar(widget) ? nullptr : floatingDockFor(widget);
++                setHoverEdges(dock ? edgesAt(dock, static_cast<QMouseEvent *>(event)->globalPos()) : None);
++                break;
++            }
++#endif
+             if (m_dock) {
+                 QMouseEvent *e = static_cast<QMouseEvent *>(event);
+                 if (!(e->buttons() & Qt::LeftButton)) {
+@@ -142,9 +174,16 @@
+         const QPoint p = dock->mapFromGlobal(globalPos);
+         const int w = dock->width();
+         const int h = dock->height();
+-        const int band = qMin(KisTouchFriendlyStyle::FLOATING_DOCK_GRAB_EXTENT, qMin(w, h) / 4);
++#ifdef Q_OS_ANDROID
++        const int grab = KisTouchFriendlyStyle::FLOATING_DOCK_GRAB_EXTENT;
++        const int top = KisTouchFriendlyStyle::FLOATING_DOCK_FRAME + 2;
++#else
++        const int grab = KisTouchFriendlyStyle::FLOATING_DOCK_GRAB_EXTENT_DESKTOP;
++        const int top = KisTouchFriendlyStyle::FLOATING_DOCK_TOP_GRAB_DESKTOP;
++#endif
++        const int band = qMin(grab, qMin(w, h) / 4);
+         // the title bar moves the docker: only its outermost few pixels resize
+-        const int topBand = qMin(band, KisTouchFriendlyStyle::FLOATING_DOCK_FRAME + 2);
++        const int topBand = qMin(band, top);
+ 
+         if (p.x() < 0 || p.y() < 0 || p.x() >= w || p.y() >= h) return None;
+ 
+@@ -192,6 +231,32 @@
+         }
+     }
+ 
++    static Qt::CursorShape cursorFor(int edges)
++    {
++        const bool horizontal = edges & (Left | Right);
++        const bool vertical = edges & (Top | Bottom);
++        if (horizontal && vertical) {
++            const bool mainDiagonal = ((edges & Left) && (edges & Top)) || ((edges & Right) && (edges & Bottom));
++            return mainDiagonal ? Qt::SizeFDiagCursor : Qt::SizeBDiagCursor;
++        }
++        return horizontal ? Qt::SizeHorCursor : Qt::SizeVerCursor;
++    }
++
++    /// shows (or takes away) the resize cursor while hovering the grab band
++    void setHoverEdges(int edges)
++    {
++        if (edges == m_hoverEdges) return;
++        const bool had = m_hoverEdges != None;
++        m_hoverEdges = edges;
++        if (edges == None) {
++            if (had) QApplication::restoreOverrideCursor();
++        } else if (had) {
++            QApplication::changeOverrideCursor(QCursor(cursorFor(edges)));
++        } else {
++            QApplication::setOverrideCursor(QCursor(cursorFor(edges)));
++        }
++    }
++
+     void reset()
+     {
+         m_dock.clear();
+@@ -222,6 +287,7 @@
+     bool m_resizing {false};
+     bool m_replaying {false};
+     int m_edges {None};
++    int m_hoverEdges {None};
+     QPoint m_pressPos;
+     QRect m_startGeometry;
+ };
+@@ -585,6 +651,8 @@
+ {
+     if (!isEnabled()) {
+         qApp->setStyle(styleName);
++        // Krita Nova (patch 123): a wider grab band on floating dockers on PC too
++        FloatingDockResizer::install();
+         return;
+     }
+ 
