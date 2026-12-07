@@ -1,0 +1,54 @@
+Krita Nova 125 - Text in the default font keeps its style in PSD
+
+Saving as PSD wrote no style run for text in the default font (no
+font-family of its own), so the file lost the text's font, size and color:
+opened again as text, it came back 12 pt black. Such text now gets the
+default font's run, with its size and color. If no font is found at all,
+the style is still written, in the document's first font.
+
+Font sizes, weights and widths with decimals ("206.4") were read as 0 when
+choosing the font; they are now rounded.
+
+diff --git a/libs/psdutils/cos/psd_text_data_converter.cpp b/libs/psdutils/cos/psd_text_data_converter.cpp
+--- a/libs/psdutils/cos/psd_text_data_converter.cpp
++++ b/libs/psdutils/cos/psd_text_data_converter.cpp
+@@ -1199,9 +1199,13 @@
+                  QVector<int> &lengths, QVector<int> &fontIndices) {
+     if (cssStyles.contains("font-family")) {
+         QStringList families = cssStyles.value("font-family").split(",");
+-        int fontSize = cssStyles.value("font-size", "10").toInt();
+-        int fontWeight = cssStyles.value("font-weight", "400").toInt();
+-        int fontWidth = cssStyles.value("font-stretch", "100").toInt();
++        // Krita Nova (patch 125): sizes like "206.4" are not integers
++        int fontSize = qRound(cssStyles.value("font-size", "10").toDouble());
++        if (fontSize <= 0) fontSize = 10;
++        int fontWeight = qRound(cssStyles.value("font-weight", "400").toDouble());
++        if (fontWeight <= 0) fontWeight = 400;
++        int fontWidth = qRound(cssStyles.value("font-stretch", "100").toDouble());
++        if (fontWidth <= 0) fontWidth = 100;
+ 
+         KoCSSFontInfo fontInfo;
+         fontInfo.families = families;
+@@ -1467,7 +1471,21 @@
+ 
+         QVector<int> lengths;
+         QVector<int> fontIndices;
+-        gatherFonts(cssStyles, currentText, fontSet, lengths, fontIndices);
++        // Krita Nova (patch 125): text in the default font has no font-family
++        // of its own. It got no style run at all, so the PSD lost its font,
++        // size and color (all text came back 12 pt black). Use the default font.
++        QMap<QString, QString> fontStyles = cssStyles;
++        if (!fontStyles.contains("font-family")) {
++            const QMap<QString, QString> defaults =
++                KoSvgTextProperties::defaultProperties().convertToSvgTextAttributes();
++            fontStyles.insert("font-family", defaults.value("font-family", "sans-serif"));
++        }
++        gatherFonts(fontStyles, currentText, fontSet, lengths, fontIndices);
++        if (fontIndices.isEmpty() && !currentText.isEmpty()) {
++            // no font found at all: keep the style, in the first font
++            lengths = {static_cast<int>(currentText.length())};
++            fontIndices = {0};
++        }
+         for (int i = 0; i< fontIndices.size(); i++) {
+             QVariantHash curDict = styleDict;
+             curDict["/Font"] = fontIndices.at(i);
