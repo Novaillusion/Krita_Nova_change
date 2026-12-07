@@ -1,0 +1,56 @@
+Krita Nova 124 - PSD text layers with no style runs load as text
+
+Opening a PSD and answering Yes to "load them as editable text shapes"
+gave empty text layers for files whose text has no style runs (saved by
+some apps other than Photoshop): the converter gave up and wrote no text.
+Now the whole text gets the document's default style, with the last real
+font of the document when that default is Adobe's hidden-character font
+(AdobeInvisFont).
+
+diff --git a/libs/psdutils/cos/psd_text_data_converter.cpp b/libs/psdutils/cos/psd_text_data_converter.cpp
+--- a/libs/psdutils/cos/psd_text_data_converter.cpp
++++ b/libs/psdutils/cos/psd_text_data_converter.cpp
+@@ -1104,8 +1104,41 @@
+         QVariantList runLengthArray = styleRun.value("/RunLengthArray").toList();
+         QVariantList runArray = styleRun.value("/RunArray").toList();
+         if (runArray.isEmpty()) {
+-            d->errors << "No styleRun dict found in PSD engine data";
+-            return false;
++            // Krita Nova (patch 124): some apps save text layers with no style
++            // runs at all. Without one the text was dropped and the layer came
++            // in empty; now the whole text gets the default style instead.
++            QVariantHash styleSheet;
++            if (loadFallback) {
++                const QVariantList sheets = resourceDict.value("/StyleSheetSet").toList();
++                styleSheet = sheets.value(resourceDict.value("/TheNormalStyleSheet").toInt())
++                                 .toHash().value("/StyleSheetData").toHash();
++                // that default often points at "AdobeInvisFont" (the font of
++                // hidden characters): use the last real font of the document
++                const QVariantList fonts = resourceDict.value("/FontSet").toList();
++                const int fontIndex = styleSheet.value("/Font").toInt();
++                if (fonts.value(fontIndex).toHash().value("/Name").toString() == "AdobeInvisFont") {
++                    for (int i = fonts.size() - 1; i >= 0; i--) {
++                        if (fonts.value(i).toHash().value("/Name").toString() != "AdobeInvisFont") {
++                            styleSheet.insert("/Font", i);
++                            break;
++                        }
++                    }
++                }
++            }
++            const QVariantHash defaultData = styleRun.value("/DefaultRunData").toHash()
++                                                 .value("/StyleSheet").toHash().value(features).toHash();
++            for (auto it = defaultData.constBegin(); it != defaultData.constEnd(); ++it) {
++                styleSheet.insert(it.key(), it.value());
++            }
++            d->warnings << "No style runs in PSD engine data, using the default style";
++            svgWriter.writeStartElement("tspan");
++            QString lang;
++            svgWriter.writeAttribute("style", stylesForPSDStyleSheet(lang, styleSheet, fontNames, scaleToPt, imageCs));
++            if (!lang.isEmpty()) {
++                svgWriter.writeAttribute("xml:lang", lang);
++            }
++            svgWriter.writeCharacters(text);
++            svgWriter.writeEndElement();
+         } else {
+             QVariantHash style = loadFallback? runArray.at(0).toHash() : runArray.at(0).toHash()["/RunData"].toHash();
+             QVariantHash styleSheet = style.value("/StyleSheet").toHash().value(features).toHash();
