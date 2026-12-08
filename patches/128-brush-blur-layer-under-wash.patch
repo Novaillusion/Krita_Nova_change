@@ -1,0 +1,187 @@
+Krita Nova 128 - Pixel brush Blur blurs the layer under Wash strokes, like the Blur brush
+
+Patch 127 blurred, in Wash mode, the layer with the stroke over it and
+put that into the stroke; the stroke is mostly opaque before the masked
+brush's texture and the opacity thin it, so the layer barely changed
+(watercolor brushes showed no blur). Now a Wash stroke blurs the layer
+itself under the dabs, like the Blur brush, and the stroke paints over it;
+the stroke's own paint is softened as in Build-up mode.
+
+- KisPainterBasedStrokeStrategy: for a Wash stroke of a Pixel brush with
+  Blur on, a second transaction records the layer during the stroke. It
+  ends before the stroke is merged into the layer and goes into the same
+  undo command, so one undo removes the blur and the paint; cancelling the
+  stroke reverts it. The layer's device is marked (_novaBlurUnderStroke)
+  while it is recorded; the brush only writes to the layer when it is.
+- the layer blur keeps to the stroke's selection and locked channels
+  (the indirect painting's temporary painter setup)
+- Build-up mode is unchanged
+
+diff --git a/plugins/paintops/defaultpaintops/brush/kis_brushop.cpp b/plugins/paintops/defaultpaintops/brush/kis_brushop.cpp
+--- a/plugins/paintops/defaultpaintops/brush/kis_brushop.cpp
++++ b/plugins/paintops/defaultpaintops/brush/kis_brushop.cpp
+@@ -48,6 +48,7 @@
+ #include <kis_fixed_paint_device.h>
+ #include <kis_gaussian_kernel.h>
+ #include <kis_node.h>
++#include <kis_indirect_painting_support.h>
+ #include <KoColorSpace.h>
+ 
+ 
+@@ -181,8 +182,12 @@
+     // before any of them is written, so the rects can be blurred in parallel
+     KisPaintDeviceSP blurSource;
+     qreal blurRadius = 0.0;
+-    // Krita Nova (patch 127): in Wash mode the layer under the stroke
++    // Krita Nova (patch 128): in Wash mode the layer under the stroke, when
++    // the stroke records its changes for undo (_novaBlurUnderStroke); it is
++    // blurred too, like the Blur brush, and the stroke paints over it
+     KisPaintDeviceSP layerUnder;
++    KisPaintDeviceSP layerSource;
++    KisIndirectPaintingSupport *indirect = nullptr;
+ };
+ 
+ void KisBrushOp::addBlurJobs(const QVector<QRect> &rects,
+@@ -198,17 +203,14 @@
+         [state, rects, margin] () {
+             KisPaintDeviceSP device = state->painter->device();
+             state->blurSource = new KisPaintDevice(device->colorSpace());
++            if (state->layerUnder) {
++                state->layerSource = new KisPaintDevice(state->layerUnder->colorSpace());
++            }
+             Q_FOREACH (const QRect &rc, rects) {
+                 const QRect area = rc.adjusted(-margin, -margin, margin, margin);
++                KisPainter::copyAreaOptimized(area.topLeft(), device, state->blurSource, area);
+                 if (state->layerUnder) {
+-                    // Wash mode (patch 127): what is seen there, the layer with
+-                    // the stroke so far over it, like wet paint mixing in
+-                    KisPainter::copyAreaOptimized(area.topLeft(), state->layerUnder, state->blurSource, area);
+-                    KisPainter gc(state->blurSource);
+-                    gc.setCompositeOpId(COMPOSITE_OVER);
+-                    gc.bitBlt(area.topLeft(), device, area);
+-                } else {
+-                    KisPainter::copyAreaOptimized(area.topLeft(), device, state->blurSource, area);
++                    KisPainter::copyAreaOptimized(area.topLeft(), state->layerUnder, state->layerSource, area);
+                 }
+             }
+         }
+@@ -268,6 +270,25 @@
+                 gc.bitBltWithFixedSelection(rc.x(), rc.y(), blurred, mask,
+                                             rc.x(), rc.y(), rc.x(), rc.y(),
+                                             rc.width(), rc.height());
++
++                // Wash mode (patch 128): blur the layer itself under the dabs
++                if (state->layerUnder && state->layerSource) {
++                    KisPaintDeviceSP layerBlurred = new KisPaintDevice(state->layerUnder->colorSpace());
++                    KisPainter::copyAreaOptimized(area.topLeft(), state->layerSource, layerBlurred, area);
++                    KisGaussianKernel::applyGaussian(layerBlurred, rc, state->blurRadius, state->blurRadius,
++                                                     QBitArray(), nullptr);
++
++                    KisPainter lc(state->layerUnder);
++                    if (state->indirect) {
++                        // the stroke's selection and locked channels
++                        state->indirect->setupTemporaryPainter(&lc);
++                    }
++                    lc.setOpacityF(1.0);
++                    lc.setCompositeOpId(COMPOSITE_COPY);
++                    lc.bitBltWithFixedSelection(rc.x(), rc.y(), layerBlurred, mask,
++                                                rc.x(), rc.y(), rc.x(), rc.y(),
++                                                rc.width(), rc.height());
++                }
+             }
+         );
+     }
+@@ -330,14 +351,17 @@
+         UpdateSharedStateSP state = m_updateSharedState;
+ 
+         state->painter = painter();
+-        // Krita Nova (patches 126, 127): blur radius in pixels
++        // Krita Nova (patches 126-128): blur radius in pixels
+         state->blurRadius = m_blurRadius;
+         if (state->blurRadius >= 0.5) {
+             KisNodeSP node = m_node;
+             KisPaintDeviceSP layerDevice = node ? node->paintDevice() : KisPaintDeviceSP();
++            // Wash mode: the layer may only be changed when the stroke keeps
++            // its changes for undo (KisPainterBasedStrokeStrategy, patch 128)
+             if (layerDevice && layerDevice != painter()->device()
+-                && *layerDevice->colorSpace() == *painter()->device()->colorSpace()) {
++                && layerDevice->property("_novaBlurUnderStroke").toBool()) {
+                 state->layerUnder = layerDevice;
++                state->indirect = dynamic_cast<KisIndirectPaintingSupport*>(node.data());
+             }
+         }
+ 
+diff --git a/libs/ui/tool/strokes/kis_painter_based_stroke_strategy.h b/libs/ui/tool/strokes/kis_painter_based_stroke_strategy.h
+--- a/libs/ui/tool/strokes/kis_painter_based_stroke_strategy.h
++++ b/libs/ui/tool/strokes/kis_painter_based_stroke_strategy.h
+@@ -121,6 +121,9 @@
+     QVector<KisMaskedFreehandStrokePainter*> m_maskedPainters;
+ 
+     QScopedPointer<KisTransaction> m_transaction;
++    /// Krita Nova (patch 128): in Wash mode the Pixel brush's Blur changes the
++    /// layer itself during the stroke; this records it for the stroke's undo
++    QScopedPointer<KisTransaction> m_novaLayerTransaction;
+ 
+     QScopedPointer<KisMaskingBrushRenderer> m_maskingBrushRenderer;
+ 
+diff --git a/libs/ui/tool/strokes/kis_painter_based_stroke_strategy.cpp b/libs/ui/tool/strokes/kis_painter_based_stroke_strategy.cpp
+--- a/libs/ui/tool/strokes/kis_painter_based_stroke_strategy.cpp
++++ b/libs/ui/tool/strokes/kis_painter_based_stroke_strategy.cpp
+@@ -334,6 +334,20 @@
+                                                -1,
+                                                wrapper.release()));
+ 
++        // Krita Nova (patch 128): a Wash stroke of a Pixel brush with Blur
++        // blurs the layer under it as it paints. Record that too, so the
++        // stroke undoes in one step; the brush only writes to the layer when
++        // the device is marked.
++        if (hasIndirectPainting && targetDevice != paintDevice) {
++            KisPaintOpPresetSP preset = m_resources->currentPaintOpPreset();
++            if (preset && preset->settings()
++                && preset->paintOp().id() == QLatin1String("paintbrush")
++                && preset->settings()->getBool("PressureNovaBlur", false)) {
++                m_novaLayerTransaction.reset(new KisTransaction(KUndo2MagicString(), paintDevice));
++                paintDevice->setProperty("_novaBlurUnderStroke", true);
++            }
++        }
++
+         // WARNING: masked brush cannot work without indirect painting mode!
+         KIS_SAFE_ASSERT_RECOVER_NOOP(!(supportsMaskingBrush() &&
+                                        m_resources->needsMaskingBrushRendering()) || hasIndirectPainting);
+@@ -441,6 +455,20 @@
+         wrapper->addCommand(m_autokeyCommand.release());
+     }
+ 
++    // Krita Nova (patch 128): the layer blurred under a Wash stroke, before
++    // the stroke is merged into it (merging starts its own transaction)
++    if (m_novaLayerTransaction) {
++        KUndo2Command *blurCommand = m_novaLayerTransaction->endAndTake();
++        m_novaLayerTransaction.reset();
++        if (node->paintDevice()) {
++            node->paintDevice()->setProperty("_novaBlurUnderStroke", QVariant());
++        }
++        if (blurCommand) {
++            KisCommandUtils::CompositeCommand *wrapper = new KisCommandUtils::CompositeCommand(parentCommand.data());
++            wrapper->addCommand(blurCommand);
++        }
++    }
++
+     if (indirect && indirect->hasTemporaryTarget()) {
+         KUndo2MagicString transactionText = m_transaction->text();
+         m_transaction->end();
+@@ -502,6 +530,15 @@
+     KisIndirectPaintingSupport *indirect =
+         dynamic_cast<KisIndirectPaintingSupport*>(node.data());
+ 
++    // Krita Nova (patch 128): undo the blur the stroke put on the layer
++    if (m_novaLayerTransaction) {
++        m_novaLayerTransaction->revert();
++        m_novaLayerTransaction.reset();
++        if (node->paintDevice()) {
++            node->paintDevice()->setProperty("_novaBlurUnderStroke", QVariant());
++        }
++    }
++
+     bool revert = true;
+     if (indirect) {
+         KisPaintDeviceSP t = indirect->temporaryTarget();
