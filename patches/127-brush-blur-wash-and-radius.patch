@@ -1,0 +1,177 @@
+Krita Nova 127 - Pixel brush Blur: radius in pixels, blurs the layer in Wash mode
+
+- The Blur strength is now the blur radius in pixels, like the Gaussian
+  Blur filter: "Radius: 10 px" at first, 0-100 px; the curve (pen
+  pressure...) scales it. Brushes saved with patch 126 get a tiny radius.
+- Wash mode (forced by Masked Brush, e.g. watercolor brushes): the dabs go
+  to a temporary device that is merged into the layer when the pen lifts,
+  so the blur only softened the stroke. It now blurs what is seen under the
+  dab, the layer with the stroke so far over it, and puts that into the
+  stroke, like wet paint mixing with the paint under it. The layer itself
+  is only changed by the usual merge: one undo step as before.
+- The blur mixes in by the dab's shape and flow (no extra strength).
+
+diff --git a/plugins/paintops/defaultpaintops/brush/kis_brushop.h b/plugins/paintops/defaultpaintops/brush/kis_brushop.h
+--- a/plugins/paintops/defaultpaintops/brush/kis_brushop.h
++++ b/plugins/paintops/defaultpaintops/brush/kis_brushop.h
+@@ -82,8 +82,11 @@
+     KisRotationOption m_rotationOption;
+     KisFlowOpacityOption2 m_opacityOption;
+     KisNovaBlurOption m_blurOption;
+-    /// blur strength (0..1) of the latest dab; 0 when the option is off
+-    std::atomic<qreal> m_blurStrength {0.0};
++    /// blur radius (px, in the painted device) of the latest dab; 0 when off
++    std::atomic<qreal> m_blurRadius {0.0};
++    /// the layer painted on: in Wash mode the dabs go to a temporary device
++    /// and the blur reads the layer under it (patch 127)
++    KisNodeWSP m_node;
+ 
+ 
+     KisPaintDeviceSP m_lineCacheDevice;
+diff --git a/plugins/paintops/defaultpaintops/brush/kis_brushop.cpp b/plugins/paintops/defaultpaintops/brush/kis_brushop.cpp
+--- a/plugins/paintops/defaultpaintops/brush/kis_brushop.cpp
++++ b/plugins/paintops/defaultpaintops/brush/kis_brushop.cpp
+@@ -47,6 +47,8 @@
+ #include <KoCompositeOpRegistry.h>
+ #include <kis_fixed_paint_device.h>
+ #include <kis_gaussian_kernel.h>
++#include <kis_node.h>
++#include <KoColorSpace.h>
+ 
+ 
+ KisBrushOp::KisBrushOp(const KisPaintOpSettingsSP settings, KisPainter *painter, KisNodeSP node, KisImageSP image)
+@@ -62,6 +64,7 @@
+     , m_rotationOption(settings.data())
+     , m_opacityOption(settings.data(), node)
+     , m_blurOption(settings.data())
++    , m_node(node)
+     , m_avgSpacing(50)
+     , m_avgNumDabs(50)
+     , m_avgUpdateTimePerDab(50)
+@@ -146,7 +149,10 @@
+     m_dabExecutor->addDab(request, dabOpacity, dabFlow);
+ 
+     // Krita Nova (patch 126)
+-    m_blurStrength = m_blurOption.isChecked() ? qBound(0.0, m_blurOption.apply(info), 1.0) : 0.0;
++    // (patch 127: the strength is the radius in pixels, like Gaussian Blur)
++    m_blurRadius = m_blurOption.isChecked()
++        ? qMax(0.0, m_blurOption.apply(info)) * KisLodTransform::lodToScale(painter()->device())
++        : 0.0;
+ 
+ 
+     KisSpacingInformation spacingInfo =
+@@ -175,14 +181,15 @@
+     // before any of them is written, so the rects can be blurred in parallel
+     KisPaintDeviceSP blurSource;
+     qreal blurRadius = 0.0;
+-    qreal blurStrength = 0.0;
++    // Krita Nova (patch 127): in Wash mode the layer under the stroke
++    KisPaintDeviceSP layerUnder;
+ };
+ 
+ void KisBrushOp::addBlurJobs(const QVector<QRect> &rects,
+                              UpdateSharedStateSP state,
+                              QVector<KisRunnableStrokeJobData*> &jobs)
+ {
+-    if (state->blurRadius < 0.5 || state->blurStrength <= 0.0) return;
++    if (state->blurRadius < 0.5) return;
+ 
+     const int margin = KisGaussianKernel::kernelSizeFromRadius(state->blurRadius) / 2 + 1;
+ 
+@@ -193,7 +200,16 @@
+             state->blurSource = new KisPaintDevice(device->colorSpace());
+             Q_FOREACH (const QRect &rc, rects) {
+                 const QRect area = rc.adjusted(-margin, -margin, margin, margin);
+-                KisPainter::copyAreaOptimized(area.topLeft(), device, state->blurSource, area);
++                if (state->layerUnder) {
++                    // Wash mode (patch 127): what is seen there, the layer with
++                    // the stroke so far over it, like wet paint mixing in
++                    KisPainter::copyAreaOptimized(area.topLeft(), state->layerUnder, state->blurSource, area);
++                    KisPainter gc(state->blurSource);
++                    gc.setCompositeOpId(COMPOSITE_OVER);
++                    gc.bitBlt(area.topLeft(), device, area);
++                } else {
++                    KisPainter::copyAreaOptimized(area.topLeft(), device, state->blurSource, area);
++                }
+             }
+         }
+     );
+@@ -219,7 +235,7 @@
+ 
+                     const KoColorSpace *dabCs = dab.device->colorSpace();
+                     const int dabPixelSize = dabCs->pixelSize();
+-                    const qreal factor = qBound(0.0, dab.flow, 1.0) * state->blurStrength;
++                    const qreal factor = qBound(0.0, dab.flow, 1.0);
+                     alphaRow.resize(common.width());
+ 
+                     for (int y = common.top(); y <= common.bottom(); y++) {
+@@ -314,9 +330,16 @@
+         UpdateSharedStateSP state = m_updateSharedState;
+ 
+         state->painter = painter();
+-        // Krita Nova (patch 126): blur at 100% reaches a quarter of the brush
+-        state->blurStrength = m_blurStrength;
+-        state->blurRadius = state->blurStrength * 0.25 * m_dabExecutor->averageDabSize();
++        // Krita Nova (patches 126, 127): blur radius in pixels
++        state->blurRadius = m_blurRadius;
++        if (state->blurRadius >= 0.5) {
++            KisNodeSP node = m_node;
++            KisPaintDeviceSP layerDevice = node ? node->paintDevice() : KisPaintDeviceSP();
++            if (layerDevice && layerDevice != painter()->device()
++                && *layerDevice->colorSpace() == *painter()->device()->colorSpace()) {
++                state->layerUnder = layerDevice;
++            }
++        }
+ 
+         {
+             const qreal dabRenderingTime = m_dabExecutor->averageDabRenderingTime();
+diff --git a/plugins/paintops/defaultpaintops/brush/kis_brushop_settings_widget.cpp b/plugins/paintops/defaultpaintops/brush/kis_brushop_settings_widget.cpp
+--- a/plugins/paintops/defaultpaintops/brush/kis_brushop_settings_widget.cpp
++++ b/plugins/paintops/defaultpaintops/brush/kis_brushop_settings_widget.cpp
+@@ -61,9 +61,13 @@
+ 
+     addPaintOpOption(kpowu::createOptionWidget<KisScatterOptionWidget>());
+     // Krita Nova (patch 126): paint and blur in one stroke
++    // (patch 127: radius in pixels, like the Gaussian Blur filter)
+     addPaintOpOption(kpowu::createCurveOptionWidget(KisNovaBlurOptionData(),
+                                                     KisPaintOpOption::GENERAL,
+-                                                    i18n("0%"), i18n("100%")));
++                                                    i18n("0 px"), i18n("100 px"),
++                                                    0, 100, i18n(" px"),
++                                                    i18nc("Blur radius of the Pixel brush", "Radius: "),
++                                                    i18n(" px"), 1.0));
+ 
+     // Colors options
+     addPaintOpOption(kpowu::createOptionWidget<KisColorSourceOptionWidget>());
+diff --git a/plugins/paintops/defaultpaintops/brush/KisNovaBlurOption.h b/plugins/paintops/defaultpaintops/brush/KisNovaBlurOption.h
+--- a/plugins/paintops/defaultpaintops/brush/KisNovaBlurOption.h
++++ b/plugins/paintops/defaultpaintops/brush/KisNovaBlurOption.h
+@@ -12,17 +12,22 @@
+ 
+ /**
+  * Krita Nova (patch 126): the Pixel brush softens the painting under each
+- * dab as it paints, like painting and blurring in one stroke. The strength
+- * (slider and curve, e.g. pen pressure) sets how far it blurs: at 100% the
+- * blur radius is a quarter of the brush's diameter. The blur follows the
+- * dab's shape and soft edge.
++ * dab as it paints, like painting and blurring in one stroke. The blur
++ * follows the dab's shape, soft edge and flow.
++ *
++ * Patch 127: the strength is the blur radius in pixels (0-100 px, 10 at
++ * first), like the Gaussian Blur filter; the curve (pen pressure...) scales it.
+  */
+ struct KisNovaBlurOptionData : KisCurveOptionData
+ {
+     KisNovaBlurOptionData()
+         : KisCurveOptionData(
+-              KoID("NovaBlur", i18nc("Pixel brush option: blur the painting under the brush", "Blur")))
+-    {}
++              KoID("NovaBlur", i18nc("Pixel brush option: blur the painting under the brush", "Blur")),
++              Checkability::Checkable, std::nullopt,
++              std::make_pair(0.0, 100.0))
++    {
++        strengthValue = 10.0;
++    }
+ };
+ 
+ using KisNovaBlurOption = KisStandardOption<KisNovaBlurOptionData>;
