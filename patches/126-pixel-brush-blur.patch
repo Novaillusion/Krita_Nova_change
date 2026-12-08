@@ -1,0 +1,265 @@
+Krita Nova 126 - Blur option for the Pixel brush (paint and blur in one stroke)
+
+A new option in the Pixel brush settings, Blur (off at first): each dab
+paints its color, then softens the painting under it, following the dab's
+shape and soft edge and its flow. The strength slider and curve (pen
+pressure, speed...) set how far it blurs: at 100% the blur radius is a
+quarter of the brush's diameter.
+
+- the blur stays inside the selection and keeps a locked alpha
+- works with mirroring and wrap-around
+- in Wash painting mode it softens the current stroke only; in Build-up
+  mode it softens what is already on the layer too
+- rects are blurred in parallel from a copy taken after the dabs are
+  painted, so neighbours don't read half-blurred pixels
+
+diff --git a/plugins/paintops/defaultpaintops/brush/kis_brushop.h b/plugins/paintops/defaultpaintops/brush/kis_brushop.h
+--- a/plugins/paintops/defaultpaintops/brush/kis_brushop.h
++++ b/plugins/paintops/defaultpaintops/brush/kis_brushop.h
+@@ -20,6 +20,9 @@
+ #include <KisSharpnessOption.h>
+ #include <KisRotationOption.h>
+ #include <KisFlowOpacityOption.h>
++#include "KisNovaBlurOption.h"
++
++#include <atomic>
+ 
+ #include <KisRollingMeanAccumulatorWrapper.h>
+ 
+@@ -57,6 +60,11 @@
+                           UpdateSharedStateSP state,
+                           QVector<KisRunnableStrokeJobData*> &jobs);
+ 
++    /// Krita Nova (patch 126): blur the freshly painted rects under the dabs
++    void addBlurJobs(const QVector<QRect> &rects,
++                     UpdateSharedStateSP state,
++                     QVector<KisRunnableStrokeJobData*> &jobs);
++
+     UpdateSharedStateSP m_updateSharedState;
+ 
+ 
+@@ -73,6 +81,9 @@
+     KisSharpnessOption m_sharpnessOption;
+     KisRotationOption m_rotationOption;
+     KisFlowOpacityOption2 m_opacityOption;
++    KisNovaBlurOption m_blurOption;
++    /// blur strength (0..1) of the latest dab; 0 when the option is off
++    std::atomic<qreal> m_blurStrength {0.0};
+ 
+ 
+     KisPaintDeviceSP m_lineCacheDevice;
+diff --git a/plugins/paintops/defaultpaintops/brush/kis_brushop.cpp b/plugins/paintops/defaultpaintops/brush/kis_brushop.cpp
+--- a/plugins/paintops/defaultpaintops/brush/kis_brushop.cpp
++++ b/plugins/paintops/defaultpaintops/brush/kis_brushop.cpp
+@@ -43,6 +43,11 @@
+ #include "kis_image_config.h"
+ #include "kis_wrapped_rect.h"
+ 
++#include <KoColorSpaceRegistry.h>
++#include <KoCompositeOpRegistry.h>
++#include <kis_fixed_paint_device.h>
++#include <kis_gaussian_kernel.h>
++
+ 
+ KisBrushOp::KisBrushOp(const KisPaintOpSettingsSP settings, KisPainter *painter, KisNodeSP node, KisImageSP image)
+     : KisBrushBasedPaintOp(settings, painter, SupportsGradientMode | SupportsLightnessMode)
+@@ -56,6 +61,7 @@
+     , m_sharpnessOption(settings.data())
+     , m_rotationOption(settings.data())
+     , m_opacityOption(settings.data(), node)
++    , m_blurOption(settings.data())
+     , m_avgSpacing(50)
+     , m_avgNumDabs(50)
+     , m_avgUpdateTimePerDab(50)
+@@ -139,6 +145,9 @@
+ 
+     m_dabExecutor->addDab(request, dabOpacity, dabFlow);
+ 
++    // Krita Nova (patch 126)
++    m_blurStrength = m_blurOption.isChecked() ? qBound(0.0, m_blurOption.apply(info), 1.0) : 0.0;
++
+ 
+     KisSpacingInformation spacingInfo =
+         effectiveSpacing(scale, rotation, &m_airbrushData, &m_spacingOption, info);
+@@ -161,8 +170,96 @@
+ 
+     // final report
+     QVector<QRect> allDirtyRects;
++
++    // Krita Nova (patch 126): the painting around the rects to blur, copied
++    // before any of them is written, so the rects can be blurred in parallel
++    KisPaintDeviceSP blurSource;
++    qreal blurRadius = 0.0;
++    qreal blurStrength = 0.0;
+ };
+ 
++void KisBrushOp::addBlurJobs(const QVector<QRect> &rects,
++                             UpdateSharedStateSP state,
++                             QVector<KisRunnableStrokeJobData*> &jobs)
++{
++    if (state->blurRadius < 0.5 || state->blurStrength <= 0.0) return;
++
++    const int margin = KisGaussianKernel::kernelSizeFromRadius(state->blurRadius) / 2 + 1;
++
++    // after the dabs are painted: copy the painting around the rects
++    KritaUtils::addJobSequential(jobs,
++        [state, rects, margin] () {
++            KisPaintDeviceSP device = state->painter->device();
++            state->blurSource = new KisPaintDevice(device->colorSpace());
++            Q_FOREACH (const QRect &rc, rects) {
++                const QRect area = rc.adjusted(-margin, -margin, margin, margin);
++                KisPainter::copyAreaOptimized(area.topLeft(), device, state->blurSource, area);
++            }
++        }
++    );
++
++    for (const QRect &rc : rects) {
++        KritaUtils::addJobConcurrent(jobs,
++            [rc, state, margin] () {
++                KisPaintDeviceSP device = state->painter->device();
++                const KoColorSpace *alphaCs = KoColorSpaceRegistry::instance()->alpha8();
++
++                // how much to blur each pixel: the dabs' shape and flow
++                KisFixedPaintDeviceSP mask = new KisFixedPaintDevice(alphaCs);
++                mask->setRect(rc);
++                mask->initialize(0);
++                quint8 *maskData = mask->data();
++
++                bool anything = false;
++                QVector<quint8> alphaRow;
++                for (const KisRenderedDab &dab : state->dabsQueue) {
++                    const QRect dabRect = dab.realBounds();
++                    const QRect common = dabRect & rc;
++                    if (common.isEmpty() || !dab.device) continue;
++
++                    const KoColorSpace *dabCs = dab.device->colorSpace();
++                    const int dabPixelSize = dabCs->pixelSize();
++                    const qreal factor = qBound(0.0, dab.flow, 1.0) * state->blurStrength;
++                    alphaRow.resize(common.width());
++
++                    for (int y = common.top(); y <= common.bottom(); y++) {
++                        quint8 *src = dab.device->data()
++                            + (size_t(y - dabRect.top()) * dabRect.width() + (common.left() - dabRect.left())) * dabPixelSize;
++                        dabCs->copyOpacityU8(src, alphaRow.data(), common.width());
++
++                        quint8 *dst = maskData + size_t(y - rc.top()) * rc.width() + (common.left() - rc.left());
++                        for (int x = 0; x < common.width(); x++) {
++                            const quint8 value = quint8(qRound(alphaRow[x] * factor));
++                            if (value > dst[x]) dst[x] = value;
++                            if (value) anything = true;
++                        }
++                    }
++                }
++                if (!anything) return;
++
++                // the blurred painting, mixed in by the mask
++                KisPaintDeviceSP blurred = new KisPaintDevice(device->colorSpace());
++                const QRect area = rc.adjusted(-margin, -margin, margin, margin);
++                KisPainter::copyAreaOptimized(area.topLeft(), state->blurSource, blurred, area);
++                KisGaussianKernel::applyGaussian(blurred, rc, state->blurRadius, state->blurRadius,
++                                                 QBitArray(), nullptr);
++
++                KisPainter gc(device);
++                gc.setCompositeOpId(COMPOSITE_COPY);
++                // stay inside the selection, keep a locked alpha
++                gc.setSelection(state->painter->selection());
++                gc.setChannelFlags(state->painter->channelFlags());
++                gc.bitBltWithFixedSelection(rc.x(), rc.y(), blurred, mask,
++                                            rc.x(), rc.y(), rc.x(), rc.y(),
++                                            rc.width(), rc.height());
++            }
++        );
++    }
++
++    // the next step reads what the blur wrote
++    KritaUtils::addJobSequential(jobs, nullptr);
++}
++
+ void KisBrushOp::addMirroringJobs(Qt::Orientation direction,
+                                   QVector<QRect> &rects,
+                                   UpdateSharedStateSP state,
+@@ -201,6 +298,8 @@
+         );
+     }
+ 
++    addBlurJobs(rects, state, jobs);
++
+     state->allDirtyRects.append(rects);
+ }
+ 
+@@ -215,6 +314,9 @@
+         UpdateSharedStateSP state = m_updateSharedState;
+ 
+         state->painter = painter();
++        // Krita Nova (patch 126): blur at 100% reaches a quarter of the brush
++        state->blurStrength = m_blurStrength;
++        state->blurRadius = state->blurStrength * 0.25 * m_dabExecutor->averageDabSize();
+ 
+         {
+             const qreal dabRenderingTime = m_dabExecutor->averageDabRenderingTime();
+@@ -302,6 +404,8 @@
+             );
+         }
+ 
++        addBlurJobs(rects, state, jobs);
++
+         /**
+          * After the dab has been rendered once, we should mirror it either one
+          * (h __or__ v) or three (h __and__ v) times. This sequence of 'if's achieves
+diff --git a/plugins/paintops/defaultpaintops/brush/kis_brushop_settings_widget.cpp b/plugins/paintops/defaultpaintops/brush/kis_brushop_settings_widget.cpp
+--- a/plugins/paintops/defaultpaintops/brush/kis_brushop_settings_widget.cpp
++++ b/plugins/paintops/defaultpaintops/brush/kis_brushop_settings_widget.cpp
+@@ -27,6 +27,7 @@
+ #include "KisLightnessStrengthOptionWidget.h"
+ #include "KisTextureOptionWidget.h"
+ #include "KisSizeOptionWidget.h"
++#include "KisNovaBlurOption.h"
+ 
+ #include <KisStandardOptionData.h>
+ #include <KisPaintOpOptionWidgetUtils.h>
+@@ -59,6 +60,10 @@
+     addPaintOpOption(kpowu::createOptionWidget<KisLightnessStrengthOptionWidget>(KisLightnessStrengthOptionData(), brushOptionWidget()->lightnessModeEnabled()));
+ 
+     addPaintOpOption(kpowu::createOptionWidget<KisScatterOptionWidget>());
++    // Krita Nova (patch 126): paint and blur in one stroke
++    addPaintOpOption(kpowu::createCurveOptionWidget(KisNovaBlurOptionData(),
++                                                    KisPaintOpOption::GENERAL,
++                                                    i18n("0%"), i18n("100%")));
+ 
+     // Colors options
+     addPaintOpOption(kpowu::createOptionWidget<KisColorSourceOptionWidget>());
+diff --git a/plugins/paintops/defaultpaintops/brush/KisNovaBlurOption.h b/plugins/paintops/defaultpaintops/brush/KisNovaBlurOption.h
+new file mode 100644
+--- /dev/null
++++ b/plugins/paintops/defaultpaintops/brush/KisNovaBlurOption.h
+@@ -0,0 +1,30 @@
++/*
++ *  SPDX-FileCopyrightText: 2026 Krita Nova contributors
++ *
++ *  SPDX-License-Identifier: GPL-2.0-or-later
++ */
++#ifndef KISNOVABLUROPTION_H
++#define KISNOVABLUROPTION_H
++
++#include <klocalizedstring.h>
++#include <KisCurveOptionData.h>
++#include <KisStandardOptions.h>
++
++/**
++ * Krita Nova (patch 126): the Pixel brush softens the painting under each
++ * dab as it paints, like painting and blurring in one stroke. The strength
++ * (slider and curve, e.g. pen pressure) sets how far it blurs: at 100% the
++ * blur radius is a quarter of the brush's diameter. The blur follows the
++ * dab's shape and soft edge.
++ */
++struct KisNovaBlurOptionData : KisCurveOptionData
++{
++    KisNovaBlurOptionData()
++        : KisCurveOptionData(
++              KoID("NovaBlur", i18nc("Pixel brush option: blur the painting under the brush", "Blur")))
++    {}
++};
++
++using KisNovaBlurOption = KisStandardOption<KisNovaBlurOptionData>;
++
++#endif // KISNOVABLUROPTION_H
