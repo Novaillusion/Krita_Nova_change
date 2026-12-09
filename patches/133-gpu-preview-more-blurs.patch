@@ -1156,7 +1156,7 @@ diff --git a/libs/image/KisNovaGpuHooks.cpp b/libs/image/KisNovaGpuHooks.cpp
 new file mode 100644
 --- /dev/null
 +++ b/libs/image/KisNovaGpuHooks.cpp
-@@ -0,0 +1,63 @@
+@@ -0,0 +1,66 @@
 +/*
 + *  SPDX-FileCopyrightText: 2026 Krita Nova contributors
 + *
@@ -1165,6 +1165,9 @@ new file mode 100644
 +#include "KisNovaGpuHooks.h"
 +
 +#include <atomic>
++
++#include "kis_paint_device.h"
++#include "kis_convolution_kernel.h"
 +
 +namespace {
 +std::atomic<KisNovaGpuHooks::GaussianFunction> s_gaussian {nullptr};
