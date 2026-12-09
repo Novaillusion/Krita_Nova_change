@@ -1,0 +1,252 @@
+Krita Nova 131 - GPU filter preview: no OpenGL on a second thread with ANGLE
+
+The canvas still froze with a Gaussian Blur preview after patch 130. The
+filter's GL context ran on a thread of its own; with ANGLE (Windows'
+default OpenGL over Direct3D) Qt does not support OpenGL from a second
+thread (QOpenGLContext::supportsThreadedOpenGL() is false), and the
+canvas, drawn through the same ANGLE display, hung.
+
+- Where threaded OpenGL is not supported the GL work runs on the GUI
+  thread, between events, and gives the canvas its context back after.
+- The filter stroke no longer waits for the GPU without end: after 1.5 s
+  on the GUI thread (15 s on the GL thread) the job is dropped and the CPU
+  filters that preview. A dropped job only uses its own copy of the data.
+
+diff --git a/libs/ui/opengl/KisNovaGpuFilter.cpp b/libs/ui/opengl/KisNovaGpuFilter.cpp
+--- a/libs/ui/opengl/KisNovaGpuFilter.cpp
++++ b/libs/ui/opengl/KisNovaGpuFilter.cpp
+@@ -11,6 +11,8 @@
+ #include <QMutex>
+ #include <QMutexLocker>
+ #include <QOffscreenSurface>
++#include <QSemaphore>
++#include <QSharedPointer>
+ #include <QOpenGLContext>
+ #include <QOpenGLExtraFunctions>
+ #include <QOpenGLFunctions>
+@@ -169,6 +171,9 @@
+     QObject *threadObject = nullptr; ///< lives on thread: runs the GL work
+     QOffscreenSurface *surface = nullptr;
+     QOpenGLContext *context = nullptr;
++    /// patch 131: the platform cannot use OpenGL from another thread
++    /// (ANGLE on Windows): the work runs on the GUI thread, between events
++    bool onGuiThread = false;
+ 
+     // on the GL thread
+     bool glReady = false;
+@@ -192,11 +197,6 @@
+ {
+     if (e->glReady) return true;
+ 
+-    if (!e->context->makeCurrent(e->surface)) {
+-        warnOpenGL << "Krita Nova GPU filter: cannot make the context current";
+-        return false;
+-    }
+-
+     const QSurfaceFormat format = e->context->format();
+     const bool es = e->context->isOpenGLES();
+     if (format.majorVersion() < 3 ||
+@@ -286,10 +286,10 @@
+     int outW = 0;
+     int outH = 0;
+     // color adjustment: R,G,B,A texels, red fastest
+-    const QVector<quint8> *lut = nullptr;
++    QVector<quint8> lut;
+     // blur: the kernels, at the size divided by factorX/Y
+-    const QVector<float> *weightsX = nullptr;
+-    const QVector<float> *weightsY = nullptr;
++    QVector<float> weightsX;
++    QVector<float> weightsY;
+     int factorX = 1;
+     int factorY = 1;
+     // the result, B,G,R,A bytes
+@@ -298,8 +298,44 @@
+     bool unsupported = false;
+ };
+ 
++/// makes the filter's context current; on the GUI thread it gives the
++/// previous one (the canvas') back afterwards
++struct CurrentContext
++{
++    CurrentContext(Engine *e)
++        : m_e(e)
++    {
++        if (e->onGuiThread) {
++            m_previous = QOpenGLContext::currentContext();
++            m_previousSurface = m_previous ? m_previous->surface() : nullptr;
++        }
++        m_ok = e->context->makeCurrent(e->surface);
++        if (!m_ok) {
++            warnOpenGL << "Krita Nova GPU filter: cannot make the context current";
++        }
++    }
++    ~CurrentContext()
++    {
++        if (!m_e->onGuiThread) return;
++        if (m_previous && m_previousSurface) {
++            m_previous->makeCurrent(m_previousSurface);
++        } else {
++            m_e->context->doneCurrent();
++        }
++    }
++    bool ok() const { return m_ok; }
++
++private:
++    Engine *m_e;
++    QOpenGLContext *m_previous = nullptr;
++    QSurface *m_previousSurface = nullptr;
++    bool m_ok = false;
++};
++
+ bool runJob(Engine *e, Job &job)
+ {
++    CurrentContext current(e);
++    if (!current.ok()) return false;
+     if (!initGL(e)) return false;
+ 
+     QOpenGLExtraFunctions *f = e->context->extraFunctions();
+@@ -343,7 +379,7 @@
+         f->glTexParameteri(GL_TEXTURE_3D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
+         f->glTexParameteri(GL_TEXTURE_3D, GL_TEXTURE_WRAP_R, GL_CLAMP_TO_EDGE);
+         f->glTexImage3D(GL_TEXTURE_3D, 0, GL_RGBA8, LUT_SIZE, LUT_SIZE, LUT_SIZE, 0,
+-                        GL_RGBA, GL_UNSIGNED_BYTE, job.lut->constData());
++                        GL_RGBA, GL_UNSIGNED_BYTE, job.lut.constData());
+ 
+         f->glActiveTexture(GL_TEXTURE0);
+         f->glBindTexture(GL_TEXTURE_2D, src);
+@@ -375,8 +411,8 @@
+         const GLuint fboB = makeTarget(f, smallB);
+         framebuffers << fboA << fboB;
+ 
+-        const GLuint weightsX = makeTexture2D(f, GL_R32F, job.weightsX->size(), 1, GL_RED, GL_FLOAT, job.weightsX->constData());
+-        const GLuint weightsY = makeTexture2D(f, GL_R32F, job.weightsY->size(), 1, GL_RED, GL_FLOAT, job.weightsY->constData());
++        const GLuint weightsX = makeTexture2D(f, GL_R32F, job.weightsX.size(), 1, GL_RED, GL_FLOAT, job.weightsX.constData());
++        const GLuint weightsY = makeTexture2D(f, GL_R32F, job.weightsY.size(), 1, GL_RED, GL_FLOAT, job.weightsY.constData());
+         textures << weightsX << weightsY;
+ 
+         if (!fboA || !fboB) {
+@@ -408,7 +444,7 @@
+             f->glBindTexture(GL_TEXTURE_2D, smallA);
+             f->glActiveTexture(GL_TEXTURE1);
+             f->glBindTexture(GL_TEXTURE_2D, weightsX);
+-            e->blurProgram->setUniformValue("uSize", GLint(job.weightsX->size()));
++            e->blurProgram->setUniformValue("uSize", GLint(job.weightsX.size()));
+             setIVec2(e->blurProgram, "uDir", 1, 0);
+             f->glDrawArrays(GL_TRIANGLES, 0, 3);
+ 
+@@ -417,7 +453,7 @@
+             f->glBindTexture(GL_TEXTURE_2D, smallB);
+             f->glActiveTexture(GL_TEXTURE1);
+             f->glBindTexture(GL_TEXTURE_2D, weightsY);
+-            e->blurProgram->setUniformValue("uSize", GLint(job.weightsY->size()));
++            e->blurProgram->setUniformValue("uSize", GLint(job.weightsY.size()));
+             setIVec2(e->blurProgram, "uDir", 0, 1);
+             f->glDrawArrays(GL_TRIANGLES, 0, 3);
+             e->blurProgram->release();
+@@ -450,8 +486,8 @@
+         const GLuint midFbo = makeTarget(f, mid);
+         framebuffers << midFbo;
+ 
+-        const GLuint weightsX = makeTexture2D(f, GL_R32F, job.weightsX->size(), 1, GL_RED, GL_FLOAT, job.weightsX->constData());
+-        const GLuint weightsY = makeTexture2D(f, GL_R32F, job.weightsY->size(), 1, GL_RED, GL_FLOAT, job.weightsY->constData());
++        const GLuint weightsX = makeTexture2D(f, GL_R32F, job.weightsX.size(), 1, GL_RED, GL_FLOAT, job.weightsX.constData());
++        const GLuint weightsY = makeTexture2D(f, GL_R32F, job.weightsY.size(), 1, GL_RED, GL_FLOAT, job.weightsY.constData());
+         textures << weightsX << weightsY;
+ 
+         if (!midFbo) {
+@@ -467,7 +503,7 @@
+             f->glBindTexture(GL_TEXTURE_2D, src);
+             f->glActiveTexture(GL_TEXTURE1);
+             f->glBindTexture(GL_TEXTURE_2D, weightsX);
+-            e->blurProgram->setUniformValue("uSize", GLint(job.weightsX->size()));
++            e->blurProgram->setUniformValue("uSize", GLint(job.weightsX.size()));
+             setIVec2(e->blurProgram, "uDir", 1, 0);
+             setIVec2(e->blurProgram, "uSrcOffset", job.marginX, 0);
+             setIVec2(e->blurProgram, "uSrcSize", job.inW, job.inH);
+@@ -482,7 +518,7 @@
+             f->glBindTexture(GL_TEXTURE_2D, mid);
+             f->glActiveTexture(GL_TEXTURE1);
+             f->glBindTexture(GL_TEXTURE_2D, weightsY);
+-            e->blurProgram->setUniformValue("uSize", GLint(job.weightsY->size()));
++            e->blurProgram->setUniformValue("uSize", GLint(job.weightsY.size()));
+             setIVec2(e->blurProgram, "uDir", 0, 1);
+             setIVec2(e->blurProgram, "uSrcOffset", 0, job.marginY);
+             setIVec2(e->blurProgram, "uSrcSize", midW, midH);
+@@ -516,14 +552,36 @@
+     return ok;
+ }
+ 
+-/// runs \p job on the GL thread and waits for it
++/// runs \p job where the context lives and waits for it, though not
++/// forever: when the GUI thread is busy (it may itself wait for the filter
++/// stroke) the job is dropped and the CPU filters (patch 131)
+ bool runOnGlThread(Engine *e, Job &job)
+ {
+-    bool ok = false;
+-    QMetaObject::invokeMethod(e->threadObject, [e, &job, &ok]() {
+-        ok = runJob(e, job);
+-    }, Qt::BlockingQueuedConnection);
+-    return ok;
++    struct State {
++        Job job;
++        QSemaphore done;
++        QAtomicInt dropped {0};
++        bool ok = false;
++    };
++    QSharedPointer<State> state(new State);
++    state->job = job;
++
++    QMetaObject::invokeMethod(e->threadObject, [e, state]() {
++        if (state->dropped) return;
++        state->ok = runJob(e, state->job);
++        state->done.release();
++    }, Qt::QueuedConnection);
++
++    const int timeout = e->onGuiThread ? 1500 : 15000;
++    if (!state->done.tryAcquire(1, timeout)) {
++        state->dropped = 1;
++        // (runJob may still be running: it only uses the state's own copy)
++        job.unsupported = true;
++        return false;
++    }
++    job.output = state->job.output;
++    job.unsupported = state->job.unsupported;
++    return state->ok;
+ }
+ 
+ /// the colors of a 3D lattice through the filter's own transformation
+@@ -638,8 +696,20 @@
+         return;
+     }
+ 
+-    e->thread.setObjectName("KritaNovaGpuFilter");
+     e->threadObject = new QObject();
++
++    // Krita Nova (patch 131): with ANGLE (Windows) OpenGL must not be used
++    // from a second thread: the canvas froze. The work runs on the GUI
++    // thread there; the filter stroke waits for it with a timeout.
++    e->onGuiThread = !QOpenGLContext::supportsThreadedOpenGL();
++    if (e->onGuiThread) {
++        QObject::connect(qApp, &QCoreApplication::aboutToQuit, [e]() {
++            e->failed = 1;
++        });
++        return;
++    }
++
++    e->thread.setObjectName("KritaNovaGpuFilter");
+     e->threadObject->moveToThread(&e->thread);
+     e->context->moveToThread(&e->thread);
+     e->thread.start();
+@@ -721,9 +791,9 @@
+             job.outH = out.height();
+             job.input.resize(in.width() * in.height() * 4);
+             device->readBytes(job.input.data(), in);
+-            job.lut = &lut;
+-            job.weightsX = &weightsX;
+-            job.weightsY = &weightsY;
++            job.lut = lut;
++            job.weightsX = weightsX;
++            job.weightsY = weightsY;
+             job.factorX = factorX;
+             job.factorY = factorY;
+ 
