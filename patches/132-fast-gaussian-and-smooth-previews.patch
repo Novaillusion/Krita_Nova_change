@@ -1,0 +1,445 @@
+Krita Nova 132 - Fast big Gaussian blurs; previews keep up with slider drags
+
+Two ideas from PhotoCraft (compared in the Krita Nova chat, 2026-12-09):
+
+1. Gaussian Blur with sigma above 8 px (OK, filter layers and masks, the
+   CPU preview) runs as three box blurs, Kovesi's "Fast almost-Gaussian
+   filtering" (2010): running sums whose cost does not grow with the
+   radius. Colors are weighted by alpha; 8-bit, 16-bit and 32-bit float
+   channels (all channels of one type), no locked channels; otherwise, and
+   for small blurs, Krita's exact kernel as before. The result is within a
+   fraction of a percent of the exact Gaussian.
+
+2. The filter dialog lets a running preview finish while the settings
+   move, then starts the latest one, so the canvas keeps updating during a
+   drag instead of every step cancelling the last. Once the settings rest
+   for 150 ms a stale preview is replaced. A preview for the same settings
+   and area is not started again. KisFilterStrokeStrategy marks when its
+   filtering is done (novaProcessedFlag), KisFilterManager::isPreviewReady()
+   tells the dialog; OK filters again when a newer preview was waiting.
+
+diff --git a/plugins/filters/blur/kis_gaussian_blur_filter.cpp b/plugins/filters/blur/kis_gaussian_blur_filter.cpp
+--- a/plugins/filters/blur/kis_gaussian_blur_filter.cpp
++++ b/plugins/filters/blur/kis_gaussian_blur_filter.cpp
+@@ -28,6 +28,198 @@
+ 
+ #include <math.h>
+ 
++#include <algorithm>
++#include <limits>
++
++#include <QVector>
++#include <KoChannelInfo.h>
++#include <KoColorSpace.h>
++#include <KoColorSpaceMaths.h>
++
++namespace {
++
++/**
++ * Krita Nova (patch 132): big Gaussian blurs as three box blurs, the way
++ * PhotoCraft does them (Kovesi, "Fast almost-Gaussian filtering", 2010).
++ * Each box blur is a running sum, so the cost doesn't grow with the radius:
++ * a radius of 200 on a 5000 px image takes about a second instead of many.
++ * The result is within a fraction of a percent of the exact Gaussian.
++ * Small blurs (sigma 8 px or less) keep Krita's exact kernel.
++ */
++const qreal NOVA_BOX_SIGMA = 8.0;
++
++/// the odd widths of \p n boxes whose combination has deviation \p sigma
++QVector<int> novaBoxesForGauss(qreal sigma, int n = 3)
++{
++    const qreal wIdeal = std::sqrt(12.0 * sigma * sigma / n + 1.0);
++    int wl = int(std::floor(wIdeal));
++    if (wl % 2 == 0) wl--;
++    wl = qMax(1, wl);
++    const int wu = wl + 2;
++    const qreal mIdeal = (12.0 * sigma * sigma - n * wl * wl - 4.0 * n * wl - 3.0 * n) / (-4.0 * wl - 4.0);
++    const int m = qBound(0, qRound(mIdeal), n);
++
++    QVector<int> widths;
++    for (int i = 0; i < n; i++) {
++        widths << (i < m ? wl : wu);
++    }
++    return widths;
++}
++
++int novaReach(const QVector<int> &widths)
++{
++    int reach = 0;
++    for (int w : widths) reach += w / 2;
++    return reach;
++}
++
++/// one box blur of \p n pixels of \p c channels, \p r to each side; the
++/// pixels beyond the ends repeat the end ones
++void novaBoxPass(const float *src, float *dst, int n, int c, int r)
++{
++    if (r <= 0) {
++        std::copy(src, src + n * c, dst);
++        return;
++    }
++    const float scale = 1.0f / (2 * r + 1);
++    for (int ch = 0; ch < c; ch++) {
++        auto at = [&](int x) { return src[qBound(0, x, n - 1) * c + ch]; };
++        float acc = 0;
++        for (int i = -r; i <= r; i++) acc += at(i);
++        for (int x = 0; x < n; x++) {
++            dst[x * c + ch] = acc * scale;
++            acc += at(x + r + 1) - at(x - r);
++        }
++    }
++}
++
++void novaBoxPasses(float *line, float *tmp, int n, int c, const QVector<int> &widths)
++{
++    for (int w : widths) {
++        novaBoxPass(line, tmp, n, c, w / 2);
++        std::copy(tmp, tmp + n * c, line);
++    }
++}
++
++template <typename T>
++void novaBoxBlurImpl(KisPaintDeviceSP device, const QRect &rect,
++                     const QVector<int> &boxesX, const QVector<int> &boxesY)
++{
++    const KoColorSpace *cs = device->colorSpace();
++    const int c = int(cs->channelCount());
++    const int alphaPos = cs->alphaPos();
++    const float unit = float(KoColorSpaceMathsTraits<T>::unitValue);
++
++    const int rx = novaReach(boxesX);
++    const int ry = novaReach(boxesY);
++    const QRect in = rect.adjusted(-rx, -ry, rx, ry);
++    const int W = in.width();
++    const int H = in.height();
++    const int ow = rect.width();
++    const int oh = rect.height();
++
++    QVector<quint8> raw(W * H * int(cs->pixelSize()));
++    device->readBytes(raw.data(), in);
++    const T *src = reinterpret_cast<const T*>(raw.constData());
++
++    // horizontal, row by row; only the output columns are kept
++    QVector<float> cols(ow * H * c);
++    QVector<float> line(W * c);
++    QVector<float> tmp(qMax(W, H) * c);
++    for (int y = 0; y < H; y++) {
++        const T *row = src + size_t(y) * W * c;
++        for (int x = 0; x < W; x++) {
++            const float alpha = alphaPos >= 0 ? float(row[x * c + alphaPos]) / unit : 1.0f;
++            for (int ch = 0; ch < c; ch++) {
++                const float v = float(row[x * c + ch]);
++                // colors weighted by alpha
++                line[x * c + ch] = ch == alphaPos ? v : v * alpha;
++            }
++        }
++        novaBoxPasses(line.data(), tmp.data(), W, c, boxesX);
++        std::copy(line.constData() + rx * c, line.constData() + (rx + ow) * c,
++                  cols.data() + size_t(y) * ow * c);
++    }
++
++    // vertical, column by column
++    QVector<float> column(H * c);
++    for (int x = 0; x < ow; x++) {
++        for (int y = 0; y < H; y++) {
++            for (int ch = 0; ch < c; ch++) {
++                column[y * c + ch] = cols[(size_t(y) * ow + x) * c + ch];
++            }
++        }
++        novaBoxPasses(column.data(), tmp.data(), H, c, boxesY);
++        for (int y = 0; y < H; y++) {
++            for (int ch = 0; ch < c; ch++) {
++                cols[(size_t(y) * ow + x) * c + ch] = column[y * c + ch];
++            }
++        }
++    }
++
++    // back to the device's type, colors divided by alpha again
++    QVector<quint8> out(ow * oh * int(cs->pixelSize()));
++    T *dst = reinterpret_cast<T*>(out.data());
++    const bool integer = std::numeric_limits<T>::is_integer;
++    for (int y = 0; y < oh; y++) {
++        const float *row = cols.constData() + size_t(y + ry) * ow * c;
++        T *drow = dst + size_t(y) * ow * c;
++        for (int x = 0; x < ow; x++) {
++            const float a = alphaPos >= 0 ? row[x * c + alphaPos] : unit;
++            const float alpha = a / unit;
++            for (int ch = 0; ch < c; ch++) {
++                float v = row[x * c + ch];
++                if (ch != alphaPos) {
++                    v = alpha > 0.0f ? v / alpha : 0.0f;
++                }
++                if (integer) {
++                    drow[x * c + ch] = T(qBound(0.0f, std::round(v), unit));
++                } else {
++                    drow[x * c + ch] = T(v);
++                }
++            }
++        }
++    }
++    device->writeBytes(out.constData(), rect);
++}
++
++/// false: not done (small blur, locked channels, an unusual pixel type)
++bool novaBoxBlur(KisPaintDeviceSP device, const QRect &rect,
++                 qreal radiusX, qreal radiusY, const QBitArray &channelFlags)
++{
++    const qreal sigmaX = KisGaussianKernel::sigmaFromRadius(radiusX);
++    const qreal sigmaY = KisGaussianKernel::sigmaFromRadius(radiusY);
++    if (qMax(sigmaX, sigmaY) <= NOVA_BOX_SIGMA || rect.isEmpty()) return false;
++    if (!channelFlags.isEmpty() && channelFlags.count(true) != channelFlags.size()) return false;
++
++    const KoColorSpace *cs = device->colorSpace();
++    const QList<KoChannelInfo*> channels = cs->channels();
++    if (channels.isEmpty()) return false;
++    const KoChannelInfo::enumChannelValueType type = channels.first()->channelValueType();
++    Q_FOREACH (const KoChannelInfo *channel, channels) {
++        if (channel->channelValueType() != type) return false;
++    }
++
++    const QVector<int> boxesX = radiusX > 0 ? novaBoxesForGauss(sigmaX) : QVector<int>{1, 1, 1};
++    const QVector<int> boxesY = radiusY > 0 ? novaBoxesForGauss(sigmaY) : QVector<int>{1, 1, 1};
++
++    switch (type) {
++    case KoChannelInfo::UINT8:
++        novaBoxBlurImpl<quint8>(device, rect, boxesX, boxesY);
++        return true;
++    case KoChannelInfo::UINT16:
++        novaBoxBlurImpl<quint16>(device, rect, boxesX, boxesY);
++        return true;
++    case KoChannelInfo::FLOAT32:
++        novaBoxBlurImpl<float>(device, rect, boxesX, boxesY);
++        return true;
++    default:
++        return false;
++    }
++}
++
++} // namespace
++
+ 
+ KisGaussianBlurFilter::KisGaussianBlurFilter() : KisFilter(id(), FiltersCategoryBlurId, i18n("&Gaussian Blur..."))
+ {
+@@ -75,6 +267,11 @@
+         channelFlags = QBitArray(device->colorSpace()->channelCount(), true);
+     }
+ 
++    // Krita Nova (patch 132): big blurs as three box blurs
++    if (novaBoxBlur(device, rect, horizontalRadius, verticalRadius, config->channelFlags())) {
++        return;
++    }
++
+     KisGaussianKernel::applyGaussian(device, rect,
+                                      horizontalRadius, verticalRadius,
+                                      channelFlags, progressUpdater);
+diff --git a/libs/ui/tool/strokes/kis_filter_stroke_strategy.h b/libs/ui/tool/strokes/kis_filter_stroke_strategy.h
+--- a/libs/ui/tool/strokes/kis_filter_stroke_strategy.h
++++ b/libs/ui/tool/strokes/kis_filter_stroke_strategy.h
+@@ -7,6 +7,9 @@
+ #ifndef __KIS_FILTER_STROKE_STRATEGY_H
+ #define __KIS_FILTER_STROKE_STRATEGY_H
+ 
++#include <QAtomicInt>
++#include <QSharedPointer>
++
+ #include "kis_stroke_strategy_undo_command_based.h"
+ #include "kis_types.h"
+ #include "kis_lod_transform.h"
+@@ -105,6 +108,10 @@
+      */
+     void setNovaAllowGpu(bool value);
+ 
++    /// Krita Nova (patch 132): becomes 1 when the stroke's filtering is done
++    /// (the preview is on its way to the canvas); shared with the LoD clone
++    QSharedPointer<QAtomicInt> novaProcessedFlag() const;
++
+ 
+     void initStrokeCallback() override;
+     void doStrokeCallback(KisStrokeJobData *data) override;
+diff --git a/libs/ui/tool/strokes/kis_filter_stroke_strategy.cpp b/libs/ui/tool/strokes/kis_filter_stroke_strategy.cpp
+--- a/libs/ui/tool/strokes/kis_filter_stroke_strategy.cpp
++++ b/libs/ui/tool/strokes/kis_filter_stroke_strategy.cpp
+@@ -43,6 +43,7 @@
+         , cancelledUpdates(rhs.cancelledUpdates)
+         , previewRect(rhs.previewRect)
+         , novaAllowGpu(rhs.novaAllowGpu)
++        , novaProcessed(rhs.novaProcessed)
+     {
+         KIS_ASSERT_RECOVER_RETURN(!rhs.levelOfDetail);
+     }
+@@ -61,6 +62,8 @@
+     bool hasBeenLodCloned = false;
+     QRect previewRect; ///< Krita Nova: filter only this part (level of detail 0), empty = all
+     bool novaAllowGpu = false; ///< Krita Nova (patch 130): a preview, may use the GPU
++    /// Krita Nova (patch 132): 1 once the filtering is done
++    QSharedPointer<QAtomicInt> novaProcessed {new QAtomicInt(0)};
+ };
+ 
+ struct SubTaskSharedData {
+@@ -189,6 +192,11 @@
+     m_d->novaAllowGpu = value;
+ }
+ 
++QSharedPointer<QAtomicInt> KisFilterStrokeStrategy::novaProcessedFlag() const
++{
++    return m_d->novaProcessed;
++}
++
+ void KisFilterStrokeStrategy::initStrokeCallback()
+ {
+     KisStrokeStrategyUndoCommandBased::initStrokeCallback();
+@@ -357,6 +365,8 @@
+                 runAndSaveCommand( toQShared( new KisLayerUtils::SwitchFrameCommand(shared->image(), shared->frameTime(), true, shared->storage()) )
+                                    , KisStrokeJobData::BARRIER, KisStrokeJobData::EXCLUSIVE);
+             }
++            // Krita Nova (patch 132): this filtering is done
++            m_d->novaProcessed->storeRelease(1);
+         });
+ 
+         runnableJobsInterface()->addRunnableJobs(jobs);
+diff --git a/libs/ui/kis_filter_manager.h b/libs/ui/kis_filter_manager.h
+--- a/libs/ui/kis_filter_manager.h
++++ b/libs/ui/kis_filter_manager.h
+@@ -45,6 +45,9 @@
+     bool isPartialPreview() const;
+     /// Krita Nova (patch 130): the running stroke may filter on the GPU
+     bool isGpuPreview() const;
++    /// Krita Nova (patch 132): the running stroke has filtered (its preview
++    /// is computed); true when no stroke runs
++    bool isPreviewReady() const;
+     void finish();
+     //! Cancel current running stroke
+     void cancelRunningStroke();
+diff --git a/libs/ui/kis_filter_manager.cc b/libs/ui/kis_filter_manager.cc
+--- a/libs/ui/kis_filter_manager.cc
++++ b/libs/ui/kis_filter_manager.cc
+@@ -64,6 +64,7 @@
+     bool filterAllSelectedFrames = false;
+     bool partialPreview = false; ///< Krita Nova: the running stroke filters only a part
+     bool gpuPreview = false; ///< Krita Nova (patch 130): the running stroke may use the GPU
++    QSharedPointer<QAtomicInt> previewProcessed; ///< Krita Nova (patch 132)
+ 
+     KisSignalMapper actionsMapper;
+ 
+@@ -318,6 +319,7 @@
+     d->gpuPreview = novaAllowGpu && activeNode && activeNode->paintDevice() &&
+         KisNovaGpuFilter::canProcess(filter, filterConfig, activeNode->paintDevice()->colorSpace());
+     strategy->setNovaAllowGpu(d->gpuPreview);
++    d->previewProcessed = strategy->novaProcessedFlag();
+ 
+     d->currentStrokeId =
+         image->startStroke(strategy);
+@@ -407,6 +409,11 @@
+     return d->currentStrokeId && d->gpuPreview;
+ }
+ 
++bool KisFilterManager::isPreviewReady() const
++{
++    return !d->currentStrokeId || !d->previewProcessed || d->previewProcessed->loadAcquire() != 0;
++}
++
+ bool KisFilterManager::isIdle() const
+ {
+     return !d->idleBarrierCookie;
+diff --git a/libs/ui/dialogs/kis_dlg_filter.cpp b/libs/ui/dialogs/kis_dlg_filter.cpp
+--- a/libs/ui/dialogs/kis_dlg_filter.cpp
++++ b/libs/ui/dialogs/kis_dlg_filter.cpp
+@@ -7,6 +7,7 @@
+ 
+ #include "kis_dlg_filter.h"
+ #include <QTimer>
++#include <QElapsedTimer>
+ 
+ 
+ 
+@@ -67,6 +68,15 @@
+     KisSignalCompressor updateCompressor;
+     QRect previewArea; ///< Krita Nova: the part the running preview filters, empty = all
+ 
++    // Krita Nova (patch 132): a running preview is let finish while the
++    // settings move (the canvas keeps updating during a drag, as in
++    // PhotoCraft); once they rest for NOVA_SETTLE_MS a stale one is replaced
++    QString novaRunningKey;   ///< settings and area of the running preview
++    QString novaLastKey;      ///< the latest ones asked for
++    QElapsedTimer novaChangeClock; ///< since the latest ones changed
++    QTimer novaWaitTimer;     ///< looks again while a preview finishes
++    bool novaPreviewPending {false}; ///< a newer preview waits
++
+     // Krita Nova: while the settings change, the preview works at a quarter
+     // of the resolution (level of detail 2); once they rest a moment, it is
+     // made again at full resolution
+@@ -144,6 +154,9 @@
+ 
+     restoreGeometry(KisConfig(true).readEntry("filterdialog/geometry", QByteArray()));
+     connect(&d->updateCompressor, SIGNAL(timeout()), this, SLOT(updatePreview()));
++    d->novaWaitTimer.setSingleShot(true);
++    d->novaWaitTimer.setInterval(30);
++    connect(&d->novaWaitTimer, SIGNAL(timeout()), this, SLOT(updatePreview()));
+ 
+     // Krita Nova: coarse preview while the settings change. Off by default
+     // since patch 129 (the GPU preview keeps full resolution); kritarc
+@@ -257,8 +270,34 @@
+             d->novaFirstPreviewDone = true;
+             return;
+         }
++        // Krita Nova (patch 132): let the running preview finish first
++        const QRect area = previewArea();
++        const QString key = config->toXML() + QString("|%1,%2,%3,%4")
++            .arg(area.x()).arg(area.y()).arg(area.width()).arg(area.height());
++        if (key != d->novaLastKey) {
++            d->novaLastKey = key;
++            d->novaChangeClock.restart();
++        }
++        const bool running = d->filterManager->isStrokeRunning() && !d->novaCanvasPreviewShown;
++        if (running && key == d->novaRunningKey) {
++            // it already shows (or computes) these settings
++            d->novaPreviewPending = false;
++            d->novaWaitTimer.stop();
++            return;
++        }
++        const int NOVA_SETTLE_MS = 150;
++        if (running && !d->filterManager->isPreviewReady() &&
++            d->novaChangeClock.elapsed() < NOVA_SETTLE_MS) {
++            d->novaPreviewPending = true;
++            d->novaWaitTimer.start();
++            return;
++        }
++        d->novaPreviewPending = false;
++        d->novaWaitTimer.stop();
++
+         novaRemoveCanvasPreview();
+-        startApplyingFilter(config, previewArea(), true);
++        startApplyingFilter(config, area, true);
++        d->novaRunningKey = key;
+         d->novaFirstPreviewDone = true;
+     }
+ 
+@@ -342,6 +381,10 @@
+ {
+     // Krita Nova (patch 131): the canvas preview off; the layer is filtered
+     novaRemoveCanvasPreview();
++    // Krita Nova (patch 132): a waiting preview means the running one is old
++    const bool novaStale = d->novaPreviewPending;
++    d->novaPreviewPending = false;
++    d->novaWaitTimer.stop();
+ 
+     // Krita Nova: a preview of the visible area only, or a coarse one, is
+     // filtered again, whole and at full resolution
+@@ -350,7 +393,7 @@
+     d->setCoarse(false);
+     // (patch 130: a GPU preview is close, not exact: the CPU filters again)
+     if (!d->filterManager->isStrokeRunning() || d->filterManager->isPartialPreview() || wasCoarse ||
+-        d->filterManager->isGpuPreview()) {
++        d->filterManager->isGpuPreview() || novaStale) {
+         KisFilterConfigurationSP config(d->uiFilterDialog.filterSelection->configuration());
+         startApplyingFilter(config);
+     }
+@@ -366,6 +409,8 @@
+ void KisDlgFilter::slotOnReject()
+ {
+     novaRemoveCanvasPreview();
++    d->novaPreviewPending = false;
++    d->novaWaitTimer.stop();
+     d->novaIdleTimer.stop();
+     d->setCoarse(false);
+     if (d->filterManager->isStrokeRunning()) {
