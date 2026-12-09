@@ -1,0 +1,234 @@
+Krita Nova 137 - The Reference docker zooms with the Zoom Canvas shortcuts
+
+The Reference panel had no zoom for a pen (only the wheel, a pinch and
+Fit). It now uses the shortcuts of Zoom Canvas in Settings > Configure
+Krita > Canvas Input Settings, of the current input profile, whatever they
+are set to: over the panel they zoom the reference, over the canvas the
+canvas, as before.
+
+- button shortcuts (e.g. Ctrl + Space + Left Button = Zoom Mode, with the
+  pen): zoom mode drags zoom around where the drag starts, as the canvas
+  does (up zooms in, 100 px doubles, Zoom Horizontal and Invert settings
+  respected); discrete modes zoom in steps of 1.25 every 50 px;
+- key combinations (=, -, +, Ctrl+1...): zoom in / out at the pointer (or
+  the middle), 100%, fit; the key is taken from the canvas then;
+- held keys are tracked from the application's key events.
+
+diff --git a/plugins/dockers/referencedocker/NovaReferenceView.h b/plugins/dockers/referencedocker/NovaReferenceView.h
+--- a/plugins/dockers/referencedocker/NovaReferenceView.h
++++ b/plugins/dockers/referencedocker/NovaReferenceView.h
+@@ -8,6 +8,7 @@
+ 
+ #include <QImage>
+ #include <QPointF>
++#include <QSet>
+ #include <QWidget>
+ 
+ /**
+@@ -52,6 +53,7 @@
+     void mouseReleaseEvent(QMouseEvent *event) override;
+     void mouseDoubleClickEvent(QMouseEvent *event) override;
+     bool event(QEvent *event) override;
++    bool eventFilter(QObject *watched, QEvent *event) override;
+     void dragEnterEvent(QDragEnterEvent *event) override;
+     void dropEvent(QDropEvent *event) override;
+ 
+@@ -62,6 +64,13 @@
+     void pickAt(const QPointF &viewPos);
+     void clampOffset();
+ 
++    /// Krita Nova (patch 137): the Zoom Canvas shortcut (Canvas Input
++    /// Settings) that the held keys and \p button make; -1: none.
++    /// For a key combination pass Qt::NoButton.
++    int zoomShortcutFor(Qt::MouseButton button) const;
++    bool underCursor() const;
++    void setZoomAt(const QPointF &viewPos, qreal zoom);
++
+     QImage m_image;
+     qreal m_zoom {1.0};
+     QPointF m_center;       ///< the image point at the view's centre
+@@ -69,10 +78,17 @@
+     bool m_flipped {false};
+     bool m_pickMode {false};
+ 
+-    enum Drag { NoDrag, Panning, Picking };
++    enum Drag { NoDrag, Panning, Picking, Zooming };
+     Drag m_drag {NoDrag};
+     QPointF m_lastPos;
+ 
++    // Krita Nova (patch 137): zooming with the canvas' Zoom Canvas shortcuts
++    QSet<int> m_heldKeys;     ///< keys held now (the application's)
++    int m_zoomMode {-1};      ///< KisZoomAction::Shortcuts of the drag
++    QPointF m_zoomStartPos;
++    qreal m_zoomStart {1.0};
++    int m_zoomSteps {0};      ///< discrete zoom: steps taken
++
+     // two-finger pinch
+     bool m_pinching {false};
+     qreal m_pinchStartDistance {0};
+diff --git a/plugins/dockers/referencedocker/NovaReferenceView.cpp b/plugins/dockers/referencedocker/NovaReferenceView.cpp
+--- a/plugins/dockers/referencedocker/NovaReferenceView.cpp
++++ b/plugins/dockers/referencedocker/NovaReferenceView.cpp
+@@ -16,6 +16,15 @@
+ #include <QWheelEvent>
+ 
+ #include <klocalizedstring.h>
++#include <QApplication>
++#include <QCursor>
++#include <QKeyEvent>
++#include <kis_config.h>
++#include <input/kis_abstract_input_action.h>
++#include <input/kis_input_profile.h>
++#include <input/kis_input_profile_manager.h>
++#include <input/kis_shortcut_configuration.h>
++#include <input/kis_zoom_action.h>
+ 
+ #include <cmath>
+ 
+@@ -32,6 +41,9 @@
+     setMouseTracking(true);
+     setMinimumSize(80, 80);
+     setFocusPolicy(Qt::ClickFocus);
++
++    // Krita Nova (patch 137): held keys, for the Zoom Canvas shortcuts
++    qApp->installEventFilter(this);
+ }
+ 
+ void NovaReferenceView::setImage(const QImage &image)
+@@ -161,8 +173,109 @@
+     event->accept();
+ }
+ 
++int NovaReferenceView::zoomShortcutFor(Qt::MouseButton button) const
++{
++    KisInputProfileManager *manager = KisInputProfileManager::instance();
++    KisInputProfile *profile = manager ? manager->currentProfile() : nullptr;
++    if (!profile) return -1;
++
++    KisAbstractInputAction *zoom = nullptr;
++    Q_FOREACH (KisAbstractInputAction *action, manager->actions()) {
++        if (action && action->id() == QLatin1String("Zoom Canvas")) {
++            zoom = action;
++            break;
++        }
++    }
++    if (!zoom) return -1;
++
++    Q_FOREACH (KisShortcutConfiguration *shortcut, profile->shortcutsForAction(zoom)) {
++        if (!shortcut) continue;
++        const bool wantButton = button != Qt::NoButton;
++        if (wantButton && (shortcut->type() != KisShortcutConfiguration::MouseButtonType ||
++                           !(shortcut->buttons() & button))) {
++            continue;
++        }
++        if (!wantButton && shortcut->type() != KisShortcutConfiguration::KeyCombinationType) {
++            continue;
++        }
++        QSet<int> keys;
++        Q_FOREACH (Qt::Key key, shortcut->keys()) keys.insert(int(key));
++        if (keys == m_heldKeys) return int(shortcut->mode());
++    }
++    return -1;
++}
++
++bool NovaReferenceView::underCursor() const
++{
++    if (!isVisible()) return false;
++    QWidget *widget = QApplication::widgetAt(QCursor::pos());
++    return widget && (widget == this || isAncestorOf(widget));
++}
++
++void NovaReferenceView::setZoomAt(const QPointF &viewPos, qreal zoom)
++{
++    if (m_zoom <= 0) return;
++    zoomAt(viewPos, zoom / m_zoom);
++}
++
++bool NovaReferenceView::eventFilter(QObject *watched, QEvent *event)
++{
++    Q_UNUSED(watched);
++    switch (event->type()) {
++    case QEvent::KeyPress: {
++        QKeyEvent *key = static_cast<QKeyEvent*>(event);
++        if (key->isAutoRepeat()) break;
++        m_heldKeys.insert(key->key());
++        // a key combination of Zoom Canvas, with the pointer over the reference
++        if (!m_image.isNull() && underCursor()) {
++            const QPointF pos = mapFromGlobal(QCursor::pos());
++            const QPointF middle(width() / 2.0, height() / 2.0);
++            switch (zoomShortcutFor(Qt::NoButton)) {
++            case KisZoomAction::ZoomInToCursorShortcut: zoomAt(pos, 1.25); return true;
++            case KisZoomAction::ZoomOutFromCursorShortcut: zoomAt(pos, 0.8); return true;
++            case KisZoomAction::ZoomInShortcut: zoomAt(middle, 1.25); return true;
++            case KisZoomAction::ZoomOutShortcut: zoomAt(middle, 0.8); return true;
++            case KisZoomAction::Zoom100PctShortcut: setZoomAt(pos, 1.0); return true;
++            case KisZoomAction::FitToViewShortcut:
++            case KisZoomAction::FitToWidthShortcut:
++            case KisZoomAction::FitToHeightShortcut: fit(); return true;
++            default: break;
++            }
++        }
++        break;
++    }
++    case QEvent::KeyRelease: {
++        QKeyEvent *key = static_cast<QKeyEvent*>(event);
++        if (!key->isAutoRepeat()) m_heldKeys.remove(key->key());
++        break;
++    }
++    case QEvent::ApplicationDeactivate:
++        m_heldKeys.clear();
++        break;
++    default:
++        break;
++    }
++    return false;
++}
++
+ void NovaReferenceView::mousePressEvent(QMouseEvent *event)
+ {
++    // Krita Nova (patch 137): Zoom Canvas's button shortcuts (Ctrl + Space +
++    // pen...) zoom the reference when it is under the pointer
++    const int zoomMode = m_image.isNull() ? -1 : zoomShortcutFor(event->button());
++    if (zoomMode == KisZoomAction::ZoomModeShortcut ||
++        zoomMode == KisZoomAction::RelativeZoomModeShortcut ||
++        zoomMode == KisZoomAction::DiscreteZoomModeShortcut ||
++        zoomMode == KisZoomAction::RelativeDiscreteZoomModeShortcut) {
++        m_drag = Zooming;
++        m_zoomMode = zoomMode;
++        m_zoomStartPos = event->localPos();
++        m_zoomStart = m_zoom;
++        m_zoomSteps = 0;
++        event->accept();
++        return;
++    }
++
+     if (event->button() != Qt::LeftButton && event->button() != Qt::MiddleButton) {
+         QWidget::mousePressEvent(event);
+         return;
+@@ -178,6 +291,26 @@
+ 
+ void NovaReferenceView::mouseMoveEvent(QMouseEvent *event)
+ {
++    if (m_drag == Zooming) {
++        // as the canvas zooms: up zooms in, 100 px doubles
++        KisConfig cfg(true);
++        const QPointF diff = -(event->localPos() - m_zoomStartPos);
++        const qreal along = cfg.zoomHorizontal() ? -diff.x() : diff.y();
++        const bool invert = cfg.readEntry<bool>("InvertMiddleClickZoom", false);
++        if (m_zoomMode == KisZoomAction::DiscreteZoomModeShortcut ||
++            m_zoomMode == KisZoomAction::RelativeDiscreteZoomModeShortcut) {
++            const int steps = int(along / 50.0) * (invert ? -1 : 1);
++            if (steps != m_zoomSteps) {
++                zoomAt(m_zoomStartPos, std::pow(1.25, steps - m_zoomSteps));
++                m_zoomSteps = steps;
++            }
++        } else {
++            const qreal factor = std::pow(2.0, along / 100.0);
++            setZoomAt(m_zoomStartPos, invert ? m_zoomStart / factor : m_zoomStart * factor);
++        }
++        event->accept();
++        return;
++    }
+     if (m_drag == Panning) {
+         m_center -= (event->localPos() - m_lastPos) / m_zoom;
+         m_lastPos = event->localPos();
