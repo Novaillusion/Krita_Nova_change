@@ -1,0 +1,22 @@
+Krita Nova 136 - Docker columns: the dropped docker really docks
+
+With patch 135 the bar showed at a column edge, but the dropped docker
+went back to floating: QMainWindow::addDockWidget() puts a floating docker
+into the layout without un-floating its window. The new column's dockers
+are now un-floated (setFloating(false)) after the area is built again.
+
+diff --git a/libs/ui/KisNovaDockColumns.cpp b/libs/ui/KisNovaDockColumns.cpp
+--- a/libs/ui/KisNovaDockColumns.cpp
++++ b/libs/ui/KisNovaDockColumns.cpp
+@@ -362,6 +362,11 @@
+             }
+         }
+     }
++    // addDockWidget() puts a floating docker in the layout but leaves its
++    // window floating (patch 136: the dragged docker "bounced back")
++    Q_FOREACH (QDockWidget *dock, all) {
++        if (dock->isFloating()) dock->setFloating(false);
++    }
+     Q_FOREACH (QDockWidget *dock, all) dock->show();
+     Q_FOREACH (const Column &column, columns) {
+         Q_FOREACH (const Row &r, column.rows) {
