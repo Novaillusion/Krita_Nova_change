@@ -1,0 +1,324 @@
+Krita Nova 138 - A status bar for the Reference docker
+
+Under the reference, a status bar like the window's, for the reference
+only (one 26 px row, 12 px between items):
+- the image's size (2,674 x 2,400);
+- its rotation: the dial and angle of the window's status bar
+  (KisAngleSelector, -180..180, clockwise, flip in the context menu);
+  the reference view now rotates (around the middle; panning, picking,
+  zooming and fitting follow the rotation);
+- its zoom: the percentage, a slider (logarithmic, 2% to 3200%) and the
+  Fit button, moved here from the top row like the window's.
+The view tells the docker when its zoom, rotation or image change.
+
+diff --git a/plugins/dockers/referencedocker/NovaReferenceView.h b/plugins/dockers/referencedocker/NovaReferenceView.h
+--- a/plugins/dockers/referencedocker/NovaReferenceView.h
++++ b/plugins/dockers/referencedocker/NovaReferenceView.h
+@@ -39,8 +39,21 @@
+     /// The whole image in view, centred.
+     void fit();
+ 
++    /// Krita Nova (patch 138): the status bar's zoom and rotation
++    qreal zoom() const;
++    qreal rotation() const;
++    QSize imageSize() const;
++    static qreal minimumZoom();
++    static qreal maximumZoom();
++    /// zoom around the view's middle
++    void setZoom(qreal zoom);
++    /// rotate around the view's middle, degrees clockwise
++    void setRotation(qreal degrees);
++
+ Q_SIGNALS:
+     void colorPicked(const QColor &color);
++    /// Krita Nova (patch 138): the zoom, rotation or image changed
++    void viewChanged();
+     /// a file path or URL, or an image, dropped on the view
+     void dropped(const QStringList &paths, const QImage &image);
+ 
+@@ -71,8 +84,12 @@
+     bool underCursor() const;
+     void setZoomAt(const QPointF &viewPos, qreal zoom);
+ 
++    /// view offset (from the middle, unzoomed) -> image offset: the inverse rotation
++    QPointF unrotate(const QPointF &offset) const;
++
+     QImage m_image;
+     qreal m_zoom {1.0};
++    qreal m_rotation {0.0}; ///< degrees, clockwise (patch 138)
+     QPointF m_center;       ///< the image point at the view's centre
+     bool m_fitted {true};   ///< keeps fitting when the view is resized
+     bool m_flipped {false};
+diff --git a/plugins/dockers/referencedocker/NovaReferenceView.cpp b/plugins/dockers/referencedocker/NovaReferenceView.cpp
+--- a/plugins/dockers/referencedocker/NovaReferenceView.cpp
++++ b/plugins/dockers/referencedocker/NovaReferenceView.cpp
+@@ -92,19 +92,74 @@
+     m_fitted = true;
+     if (m_image.isNull() || width() <= 0 || height() <= 0) {
+         update();
++        Q_EMIT viewChanged();
+         return;
+     }
+-    m_zoom = qBound(MIN_ZOOM,
+-                    0.96 * qMin(qreal(width()) / m_image.width(), qreal(height()) / m_image.height()),
+-                    MAX_ZOOM);
++    // the rotated image's bounds (patch 138)
++    const qreal a = m_rotation * M_PI / 180.0;
++    const qreal c = std::abs(std::cos(a));
++    const qreal s = std::abs(std::sin(a));
++    const qreal w = m_image.width() * c + m_image.height() * s;
++    const qreal h = m_image.width() * s + m_image.height() * c;
++    m_zoom = qBound(MIN_ZOOM, 0.96 * qMin(qreal(width()) / w, qreal(height()) / h), MAX_ZOOM);
+     m_center = QPointF(m_image.width() / 2.0, m_image.height() / 2.0);
+     update();
++    Q_EMIT viewChanged();
++}
++
++QPointF NovaReferenceView::unrotate(const QPointF &offset) const
++{
++    if (qFuzzyIsNull(m_rotation)) return offset;
++    const qreal a = -m_rotation * M_PI / 180.0;
++    return QPointF(offset.x() * std::cos(a) - offset.y() * std::sin(a),
++                   offset.x() * std::sin(a) + offset.y() * std::cos(a));
+ }
+ 
+ QPointF NovaReferenceView::toImage(const QPointF &viewPos) const
+ {
+     const QPointF viewCenter(width() / 2.0, height() / 2.0);
+-    return m_center + (viewPos - viewCenter) / m_zoom;
++    return m_center + unrotate(viewPos - viewCenter) / m_zoom;
++}
++
++qreal NovaReferenceView::zoom() const
++{
++    return m_zoom;
++}
++
++qreal NovaReferenceView::rotation() const
++{
++    return m_rotation;
++}
++
++QSize NovaReferenceView::imageSize() const
++{
++    return m_image.size();
++}
++
++qreal NovaReferenceView::minimumZoom()
++{
++    return MIN_ZOOM;
++}
++
++qreal NovaReferenceView::maximumZoom()
++{
++    return MAX_ZOOM;
++}
++
++void NovaReferenceView::setZoom(qreal zoom)
++{
++    if (m_image.isNull() || m_zoom <= 0) return;
++    zoomAt(QPointF(width() / 2.0, height() / 2.0), zoom / m_zoom);
++}
++
++void NovaReferenceView::setRotation(qreal degrees)
++{
++    if (qFuzzyCompare(degrees, m_rotation)) return;
++    // the image point in the middle stays there
++    m_rotation = degrees;
++    m_fitted = false;
++    update();
++    Q_EMIT viewChanged();
+ }
+ 
+ void NovaReferenceView::zoomAt(const QPointF &viewPos, qreal factor)
+@@ -116,6 +171,7 @@
+     m_center += before - after; // the point under the pointer stays put
+     m_fitted = false;
+     clampOffset();
++    Q_EMIT viewChanged();
+     update();
+ }
+ 
+@@ -154,6 +210,7 @@
+     // smooth when shrinking, sharp pixels when zoomed in
+     painter.setRenderHint(QPainter::SmoothPixmapTransform, m_zoom < 2.0);
+     painter.translate(width() / 2.0, height() / 2.0);
++    painter.rotate(m_rotation);
+     painter.scale(m_zoom, m_zoom);
+     painter.translate(-m_center);
+     painter.drawImage(QPointF(0, 0), m_image);
+@@ -312,7 +369,7 @@
+         return;
+     }
+     if (m_drag == Panning) {
+-        m_center -= (event->localPos() - m_lastPos) / m_zoom;
++        m_center -= unrotate(event->localPos() - m_lastPos) / m_zoom;
+         m_lastPos = event->localPos();
+         m_fitted = false;
+         clampOffset();
+@@ -370,11 +427,12 @@
+                 m_zoom = qBound(MIN_ZOOM, m_pinchStartZoom * distance / m_pinchStartDistance, MAX_ZOOM);
+                 // the image point that was under the fingers' middle follows it
+                 const QPointF viewCenter(width() / 2.0, height() / 2.0);
+-                m_center = anchor - (mid - viewCenter) / m_zoom;
++                m_center = anchor - unrotate(mid - viewCenter) / m_zoom;
+                 m_pinchLastMid = mid;
+                 m_fitted = false;
+                 clampOffset();
+                 update();
++                Q_EMIT viewChanged();
+             }
+         } else if (points.size() == 1 && !m_pinching) {
+             const QPointF pos = points.at(0).pos();
+@@ -383,7 +441,7 @@
+                 m_lastPos = pos;
+                 if (m_pickMode) pickAt(pos);
+             } else if (m_drag == Panning) {
+-                m_center -= (pos - m_lastPos) / m_zoom;
++                m_center -= unrotate(pos - m_lastPos) / m_zoom;
+                 m_lastPos = pos;
+                 m_fitted = false;
+                 clampOffset();
+diff --git a/plugins/dockers/referencedocker/NovaReferenceDocker.h b/plugins/dockers/referencedocker/NovaReferenceDocker.h
+--- a/plugins/dockers/referencedocker/NovaReferenceDocker.h
++++ b/plugins/dockers/referencedocker/NovaReferenceDocker.h
+@@ -26,6 +26,10 @@
+  * they stay when the original moves or Krita restarts (on Android too); the
+  * list and the shown one are kept in kritarc ([NovaReference]).
+  */
++class QLabel;
++class QSlider;
++class KisAngleSelector;
++
+ class NovaReferenceDocker : public QDockWidget, public KoCanvasObserverBase
+ {
+     Q_OBJECT
+@@ -61,6 +65,13 @@
+     QToolButton *m_flip {nullptr};
+     QToolButton *m_pick {nullptr};
+ 
++    // Krita Nova (patch 138): the panel's own status bar
++    QLabel *m_sizeLabel {nullptr};
++    KisAngleSelector *m_angle {nullptr};
++    QLabel *m_zoomLabel {nullptr};
++    QSlider *m_zoomSlider {nullptr};
++    void updateStatus();
++
+     QStringList m_files; ///< file names in folder(), in list order
+     QStringList m_names; ///< what the list shows
+     QPointer<KoCanvasBase> m_canvas;
+diff --git a/plugins/dockers/referencedocker/NovaReferenceDocker.cpp b/plugins/dockers/referencedocker/NovaReferenceDocker.cpp
+--- a/plugins/dockers/referencedocker/NovaReferenceDocker.cpp
++++ b/plugins/dockers/referencedocker/NovaReferenceDocker.cpp
+@@ -19,6 +19,10 @@
+ #include <QFile>
+ #include <QStandardPaths>
+ #include <QToolButton>
++#include <QLabel>
++#include <QSlider>
++#include <QLocale>
++#include <cmath>
+ #include <QUrl>
+ #include <QVBoxLayout>
+ 
+@@ -33,6 +37,7 @@
+ #include <KoFileDialog.h>
+ #include <KoIcon.h>
+ #include <KisMimeDatabase.h>
++#include <KisAngleSelector.h>
+ 
+ #include "NovaReferenceView.h"
+ 
+@@ -82,15 +87,59 @@
+     bar->addWidget(paste);
+     bar->addWidget(m_remove);
+     bar->addSpacing(4);
+-    bar->addWidget(m_fit);
+     bar->addWidget(m_flip);
+     bar->addWidget(m_pick);
+     layout->addLayout(bar);
+ 
+     m_view = new NovaReferenceView(page);
+     layout->addWidget(m_view, 1);
++
++    // Krita Nova (patch 138): a status bar like the window's, for the
++    // reference: its size, rotation, zoom and fit
++    QHBoxLayout *status = new QHBoxLayout();
++    status->setSpacing(12);
++    m_sizeLabel = new QLabel(page);
++    m_sizeLabel->setToolTip(i18nc("@info:tooltip", "Size of the reference image"));
++    status->addWidget(m_sizeLabel);
++
++    m_angle = new KisAngleSelector(page);
++    m_angle->setRange(-180.0, 180.0);
++    m_angle->setIncreasingDirection(KisAngleGauge::IncreasingDirection_Clockwise);
++    m_angle->setFlipOptionsMode(KisAngleSelector::FlipOptionsMode_ContextMenu);
++    m_angle->useFlatSpinBox(true);
++    m_angle->setToolTip(i18nc("@info:tooltip", "Rotate the reference"));
++    status->addWidget(m_angle);
++    status->addStretch(1);
++
++    m_zoomLabel = new QLabel(page);
++    m_zoomLabel->setMinimumWidth(m_zoomLabel->fontMetrics().horizontalAdvance(QStringLiteral("3200.0%")));
++    m_zoomLabel->setAlignment(Qt::AlignRight | Qt::AlignVCenter);
++    status->addWidget(m_zoomLabel);
++
++    m_zoomSlider = new QSlider(Qt::Horizontal, page);
++    m_zoomSlider->setRange(0, 1000);
++    m_zoomSlider->setMinimumWidth(60);
++    m_zoomSlider->setMaximumWidth(120);
++    m_zoomSlider->setToolTip(i18nc("@info:tooltip", "Zoom the reference"));
++    status->addWidget(m_zoomSlider);
++    status->addWidget(m_fit);
++
++    QWidget *statusRow = new QWidget(page);
++    statusRow->setFixedHeight(26);
++    status->setContentsMargins(0, 0, 0, 0);
++    statusRow->setLayout(status);
++    layout->addWidget(statusRow);
+     setWidget(page);
+ 
++    connect(m_angle, &KisAngleSelector::angleChanged, m_view, &NovaReferenceView::setRotation);
++    connect(m_zoomSlider, &QSlider::valueChanged, this, [this](int value) {
++        // logarithmic: the same slide halves or doubles anywhere
++        const qreal lo = std::log(NovaReferenceView::minimumZoom());
++        const qreal hi = std::log(NovaReferenceView::maximumZoom());
++        m_view->setZoom(std::exp(lo + (hi - lo) * value / 1000.0));
++    });
++    connect(m_view, &NovaReferenceView::viewChanged, this, [this]() { updateStatus(); });
++
+     connect(add, SIGNAL(clicked()), SLOT(addFromFile()));
+     connect(paste, SIGNAL(clicked()), SLOT(pasteImage()));
+     connect(m_remove, SIGNAL(clicked()), SLOT(removeCurrent()));
+@@ -173,8 +222,31 @@
+     saveList();
+ }
+ 
++void NovaReferenceDocker::updateStatus()
++{
++    const bool has = m_view->hasImage();
++    const QSize size = m_view->imageSize();
++    m_sizeLabel->setText(has ? QStringLiteral("%1 x %2")
++                                   .arg(QLocale().toString(size.width()))
++                                   .arg(QLocale().toString(size.height()))
++                             : QString());
++    m_zoomLabel->setText(has ? QLocale().toString(m_view->zoom() * 100.0, 'f', 1) + QLatin1Char('%')
++                             : QString());
++
++    const QSignalBlocker blockAngle(m_angle);
++    m_angle->setAngle(m_view->rotation());
++    m_angle->setEnabled(has);
++
++    const QSignalBlocker blockSlider(m_zoomSlider);
++    const qreal lo = std::log(NovaReferenceView::minimumZoom());
++    const qreal hi = std::log(NovaReferenceView::maximumZoom());
++    m_zoomSlider->setValue(qRound(1000.0 * (std::log(m_view->zoom()) - lo) / (hi - lo)));
++    m_zoomSlider->setEnabled(has);
++}
++
+ void NovaReferenceDocker::updateButtons()
+ {
++    updateStatus();
+     const bool has = m_view->hasImage();
+     m_remove->setEnabled(m_combo->currentIndex() >= 0);
+     m_fit->setEnabled(has);
