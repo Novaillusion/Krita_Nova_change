@@ -1,0 +1,27 @@
+Krita Nova 139 - The big angle dial opens again after a tap outside
+
+With patch 134 the big dial opened only once on Android: a tap outside
+hides a Qt::Popup without closing it, so WA_DeleteOnClose never deleted
+it, and the next tap on the small dial only raised the hidden popup. A
+hidden popup is now deleted and a new one opened.
+
+diff --git a/libs/widgets/KisAngleGauge.cpp b/libs/widgets/KisAngleGauge.cpp
+--- a/libs/widgets/KisAngleGauge.cpp
++++ b/libs/widgets/KisAngleGauge.cpp
+@@ -331,8 +331,14 @@
+ void KisAngleGauge::novaShowBigDial()
+ {
+     if (m_d->bigDialPopup) {
+-        m_d->bigDialPopup->raise();
+-        return;
++        if (m_d->bigDialPopup->isVisible()) {
++            m_d->bigDialPopup->raise();
++            return;
++        }
++        // a tap outside hides a popup without closing it, so it was not
++        // deleted (patch 139: the big dial opened only once)
++        m_d->bigDialPopup->deleteLater();
++        m_d->bigDialPopup.clear();
+     }
+ 
+     QFrame *popup = new QFrame(this, Qt::Popup | Qt::FramelessWindowHint);
