@@ -1,0 +1,133 @@
+Krita Nova 134 - A big angle dial for the small ones (Android)
+
+On Android the angle dials (KisAngleGauge: the canvas rotation in the top
+bar, Motion Blur's angle, every KisAngleSelector...) are too small to turn
+with a finger. A tap on a dial smaller than 64 px now opens a 200 px dial
+next to it (right, else left, else below; kept on the screen) in a popup
+with 8 px margins. The two turn each other; snapping, reset angle and
+direction are the small one's. A tap outside closes it. Desktop unchanged.
+
+diff --git a/libs/widgets/KisAngleGauge.h b/libs/widgets/KisAngleGauge.h
+--- a/libs/widgets/KisAngleGauge.h
++++ b/libs/widgets/KisAngleGauge.h
+@@ -122,6 +122,9 @@
+ #endif
+     void leaveEvent(QEvent *e) override;
+ private:
++    /// Krita Nova (patch 134, Android): a big dial next to this small one
++    void novaShowBigDial();
++
+     struct Private;
+     const QScopedPointer<Private> m_d;
+ };
+diff --git a/libs/widgets/KisAngleGauge.cpp b/libs/widgets/KisAngleGauge.cpp
+--- a/libs/widgets/KisAngleGauge.cpp
++++ b/libs/widgets/KisAngleGauge.cpp
+@@ -8,6 +8,10 @@
+ 
+ #include <QPainter>
+ #include <QMouseEvent>
++#include <QPointer>
++#include <QFrame>
++#include <QHBoxLayout>
++#include <QScreen>
+ #include <cmath>
+ 
+ #include "KisAngleGauge.h"
+@@ -21,8 +25,17 @@
+     IncreasingDirection increasingDirection;
+     bool isPressed;
+     bool isMouseHover;
++    /// Krita Nova (patch 134): the big dial shown for this small one
++    QPointer<QFrame> bigDialPopup;
+ };
+ 
++namespace {
++/// Krita Nova (patch 134, Android): dials smaller than this open a big one
++const int NOVA_SMALL_DIAL = 64;
++const int NOVA_BIG_DIAL = 200;
++const char *NOVA_BIG_DIAL_PROPERTY = "_novaBigDial";
++}
++
+ KisAngleGauge::KisAngleGauge(QWidget* parent)
+     : QWidget(parent)
+     , m_d(new Private)
+@@ -184,6 +197,16 @@
+         return;
+     }
+ 
++#ifdef Q_OS_ANDROID
++    // Krita Nova (patch 134): a small dial is hard to turn with a finger:
++    // a tap opens a big one next to it, which turns this one
++    if (qMin(width(), height()) < NOVA_SMALL_DIAL && !property(NOVA_BIG_DIAL_PROPERTY).toBool()) {
++        novaShowBigDial();
++        e->accept();
++        return;
++    }
++#endif
++
+     const QPointF center(width() / 2.0, height() / 2.0);
+     const qreal radius = std::min(center.x(), center.y());
+     const qreal radiusSquared = radius * radius;
+@@ -305,6 +328,61 @@
+     }
+ }
+ 
++void KisAngleGauge::novaShowBigDial()
++{
++    if (m_d->bigDialPopup) {
++        m_d->bigDialPopup->raise();
++        return;
++    }
++
++    QFrame *popup = new QFrame(this, Qt::Popup | Qt::FramelessWindowHint);
++    popup->setAttribute(Qt::WA_DeleteOnClose);
++    popup->setFrameShape(QFrame::StyledPanel);
++    popup->setAutoFillBackground(true);
++
++    KisAngleGauge *big = new KisAngleGauge(popup);
++    big->setProperty(NOVA_BIG_DIAL_PROPERTY, true);
++    big->setFixedSize(NOVA_BIG_DIAL, NOVA_BIG_DIAL);
++    big->setSnapAngle(m_d->snapAngle);
++    big->setResetAngle(m_d->resetAngle);
++    big->setIncreasingDirection(m_d->increasingDirection);
++    big->setAngle(m_d->angle);
++
++    QHBoxLayout *layout = new QHBoxLayout(popup);
++    layout->setContentsMargins(8, 8, 8, 8);
++    layout->addWidget(big);
++
++    // each turns the other
++    connect(big, &KisAngleGauge::angleChanged, this, &KisAngleGauge::setAngle);
++    connect(this, &KisAngleGauge::angleChanged, big, &KisAngleGauge::setAngle);
++
++    m_d->bigDialPopup = popup;
++    popup->adjustSize();
++
++    // next to the small dial (right, else left), centred on it, on screen
++    const QRect dial(mapToGlobal(QPoint(0, 0)), size());
++    QRect area = popup->rect();
++    area.moveCenter(dial.center());
++    area.moveLeft(dial.right() + 8);
++    if (QScreen *screen = this->screen()) {
++        const QRect available = screen->availableGeometry();
++        if (area.right() > available.right()) {
++            area.moveRight(dial.left() - 8);
++        }
++        if (area.left() < available.left()) {
++            // no room at the sides: below the dial
++            area.moveCenter(dial.center());
++            area.moveTop(dial.bottom() + 8);
++        }
++        if (area.bottom() > available.bottom()) area.moveBottom(available.bottom());
++        if (area.top() < available.top()) area.moveTop(available.top());
++        if (area.right() > available.right()) area.moveRight(available.right());
++        if (area.left() < available.left()) area.moveLeft(available.left());
++    }
++    popup->move(area.topLeft());
++    popup->show();
++}
++
+ #if (QT_VERSION < QT_VERSION_CHECK(6, 0, 0))
+ void KisAngleGauge::enterEvent(QEvent *e)
+ #else
