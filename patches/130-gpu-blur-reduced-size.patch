@@ -1,0 +1,281 @@
+Krita Nova 130 - GPU blur preview: big radii at a reduced size (canvas froze)
+
+A Gaussian Blur preview with a big radius on a big image (5000 x 5000)
+froze the canvas: the GPU ran kernels of up to ~1800 taps per pixel and
+pass, and the canvas draws on the same GPU. Now, above sigma 8 px, each
+tile is averaged down by a factor (sigma / 4, per direction), blurred there
+with a short kernel (sigma about 4: 25-49 taps) and scaled back up
+bilinear, colors weighted by alpha throughout. Every pass reads each input
+pixel about once, so a tile takes milliseconds. Small blurs keep the
+full-size kernel. The blur shader clamps its reads to the texture.
+
+OK still blurs on the CPU at full size, exactly.
+
+diff --git a/libs/ui/opengl/KisNovaGpuFilter.cpp b/libs/ui/opengl/KisNovaGpuFilter.cpp
+--- a/libs/ui/opengl/KisNovaGpuFilter.cpp
++++ b/libs/ui/opengl/KisNovaGpuFilter.cpp
+@@ -107,6 +107,7 @@
+     "uniform int uSize;\n"
+     "uniform ivec2 uDir;\n"
+     "uniform ivec2 uSrcOffset;\n"
++    "uniform ivec2 uSrcSize;\n"
+     "uniform int uPremultiply;\n"
+     "uniform int uFinal;\n"
+     "out vec4 fragColor;\n"
+@@ -115,7 +116,8 @@
+     "    int halfSize = uSize / 2;\n"
+     "    vec4 acc = vec4(0.0);\n"
+     "    for (int i = 0; i < uSize; i++) {\n"
+-    "        vec4 c = texelFetch(uSrc, p + uDir * (i - halfSize), 0);\n"
++    "        ivec2 q = clamp(p + uDir * (i - halfSize), ivec2(0), uSrcSize - 1);\n"
++    "        vec4 c = texelFetch(uSrc, q, 0);\n"
+     "        if (uPremultiply == 1) c = vec4(c.rgb * c.a, c.a);\n"
+     "        acc += c * texelFetch(uWeights, ivec2(i, 0), 0).r;\n"
+     "    }\n"
+@@ -126,6 +128,37 @@
+     "    fragColor = acc;\n"
+     "}\n";
+ 
++// patch 130: big blurs are done at a smaller size. Each texel is the
++// average of a block of the input, colors weighted by alpha.
++const char *DOWN_SHADER =
++    "uniform sampler2D uSrc;\n"
++    "uniform ivec2 uFactor;\n"
++    "uniform ivec2 uSrcSize;\n"
++    "out vec4 fragColor;\n"
++    "void main() {\n"
++    "    ivec2 base = ivec2(gl_FragCoord.xy) * uFactor;\n"
++    "    vec4 acc = vec4(0.0);\n"
++    "    for (int y = 0; y < uFactor.y; y++) {\n"
++    "        for (int x = 0; x < uFactor.x; x++) {\n"
++    "            vec4 c = texelFetch(uSrc, min(base + ivec2(x, y), uSrcSize - 1), 0);\n"
++    "            acc += vec4(c.rgb * c.a, c.a);\n"
++    "        }\n"
++    "    }\n"
++    "    fragColor = acc / float(uFactor.x * uFactor.y);\n"
++    "}\n";
++
++// ... and back to full size, bilinear
++const char *UP_SHADER =
++    "uniform sampler2D uSrc;\n"
++    "uniform vec2 uOffset;\n"
++    "uniform vec2 uScale;\n"
++    "out vec4 fragColor;\n"
++    "void main() {\n"
++    "    vec4 c = texture(uSrc, (gl_FragCoord.xy + uOffset) * uScale);\n"
++    "    c.rgb = c.a > 0.0 ? c.rgb / c.a : vec3(0.0);\n"
++    "    fragColor = clamp(c, 0.0, 1.0);\n"
++    "}\n";
++
+ struct Engine
+ {
+     QMutex initMutex;
+@@ -144,6 +177,8 @@
+     GLuint vao = 0;
+     QOpenGLShaderProgram *lutProgram = nullptr;
+     QOpenGLShaderProgram *blurProgram = nullptr;
++    QOpenGLShaderProgram *downProgram = nullptr;
++    QOpenGLShaderProgram *upProgram = nullptr;
+ };
+ 
+ Engine *engine()
+@@ -194,7 +229,9 @@
+ 
+     e->lutProgram = makeProgram(LUT_SHADER);
+     e->blurProgram = makeProgram(BLUR_SHADER);
+-    if (!e->lutProgram || !e->blurProgram) return false;
++    e->downProgram = makeProgram(DOWN_SHADER);
++    e->upProgram = makeProgram(UP_SHADER);
++    if (!e->lutProgram || !e->blurProgram || !e->downProgram || !e->upProgram) return false;
+ 
+     f->glGenVertexArrays(1, &e->vao);
+     f->glGetIntegerv(GL_MAX_TEXTURE_SIZE, &e->maxTextureSize);
+@@ -250,9 +287,11 @@
+     int outH = 0;
+     // color adjustment: R,G,B,A texels, red fastest
+     const QVector<quint8> *lut = nullptr;
+-    // blur
++    // blur: the kernels, at the size divided by factorX/Y
+     const QVector<float> *weightsX = nullptr;
+     const QVector<float> *weightsY = nullptr;
++    int factorX = 1;
++    int factorY = 1;
+     // the result, B,G,R,A bytes
+     QVector<quint8> output;
+     // the GPU cannot do this one (too big, no float targets): not a failure
+@@ -322,7 +361,87 @@
+         f->glBindTexture(GL_TEXTURE_3D, 0);
+     }
+ 
+-    if (ok && job.kind == Kind::Gaussian) {
++    if (ok && job.kind == Kind::Gaussian && (job.factorX > 1 || job.factorY > 1)) {
++        // a big blur (patch 130): down to a smaller size, blurred there with
++        // a short kernel, back up bilinear. Each pass is short: the GPU,
++        // which also draws the canvas, is never busy for long.
++        const int smallW = (job.inW + job.factorX - 1) / job.factorX;
++        const int smallH = (job.inH + job.factorY - 1) / job.factorY;
++
++        const GLuint smallA = makeTexture2D(f, GL_RGBA16F, smallW, smallH, GL_RGBA, GL_FLOAT, nullptr);
++        const GLuint smallB = makeTexture2D(f, GL_RGBA16F, smallW, smallH, GL_RGBA, GL_FLOAT, nullptr);
++        textures << smallA << smallB;
++        const GLuint fboA = makeTarget(f, smallA);
++        const GLuint fboB = makeTarget(f, smallB);
++        framebuffers << fboA << fboB;
++
++        const GLuint weightsX = makeTexture2D(f, GL_R32F, job.weightsX->size(), 1, GL_RED, GL_FLOAT, job.weightsX->constData());
++        const GLuint weightsY = makeTexture2D(f, GL_R32F, job.weightsY->size(), 1, GL_RED, GL_FLOAT, job.weightsY->constData());
++        textures << weightsX << weightsY;
++
++        if (!fboA || !fboB) {
++            ok = false;
++        } else {
++            // down: input -> A
++            f->glBindFramebuffer(GL_FRAMEBUFFER, fboA);
++            f->glViewport(0, 0, smallW, smallH);
++            f->glActiveTexture(GL_TEXTURE0);
++            f->glBindTexture(GL_TEXTURE_2D, src);
++            e->downProgram->bind();
++            e->downProgram->setUniformValue("uSrc", 0);
++            setIVec2(e->downProgram, "uFactor", job.factorX, job.factorY);
++            setIVec2(e->downProgram, "uSrcSize", job.inW, job.inH);
++            f->glDrawArrays(GL_TRIANGLES, 0, 3);
++            e->downProgram->release();
++
++            // blur: A -> B horizontally, B -> A vertically (premultiplied)
++            e->blurProgram->bind();
++            e->blurProgram->setUniformValue("uSrc", 0);
++            e->blurProgram->setUniformValue("uWeights", 1);
++            e->blurProgram->setUniformValue("uPremultiply", 0);
++            e->blurProgram->setUniformValue("uFinal", 0);
++            setIVec2(e->blurProgram, "uSrcOffset", 0, 0);
++            setIVec2(e->blurProgram, "uSrcSize", smallW, smallH);
++
++            f->glBindFramebuffer(GL_FRAMEBUFFER, fboB);
++            f->glActiveTexture(GL_TEXTURE0);
++            f->glBindTexture(GL_TEXTURE_2D, smallA);
++            f->glActiveTexture(GL_TEXTURE1);
++            f->glBindTexture(GL_TEXTURE_2D, weightsX);
++            e->blurProgram->setUniformValue("uSize", GLint(job.weightsX->size()));
++            setIVec2(e->blurProgram, "uDir", 1, 0);
++            f->glDrawArrays(GL_TRIANGLES, 0, 3);
++
++            f->glBindFramebuffer(GL_FRAMEBUFFER, fboA);
++            f->glActiveTexture(GL_TEXTURE0);
++            f->glBindTexture(GL_TEXTURE_2D, smallB);
++            f->glActiveTexture(GL_TEXTURE1);
++            f->glBindTexture(GL_TEXTURE_2D, weightsY);
++            e->blurProgram->setUniformValue("uSize", GLint(job.weightsY->size()));
++            setIVec2(e->blurProgram, "uDir", 0, 1);
++            f->glDrawArrays(GL_TRIANGLES, 0, 3);
++            e->blurProgram->release();
++
++            // up: A -> the result, bilinear
++            f->glActiveTexture(GL_TEXTURE1);
++            f->glBindTexture(GL_TEXTURE_2D, 0);
++            f->glActiveTexture(GL_TEXTURE0);
++            f->glBindTexture(GL_TEXTURE_2D, smallA);
++            f->glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
++            f->glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
++
++            f->glBindFramebuffer(GL_FRAMEBUFFER, resultFbo);
++            f->glViewport(0, 0, job.outW, job.outH);
++            e->upProgram->bind();
++            e->upProgram->setUniformValue("uSrc", 0);
++            e->upProgram->setUniformValue("uOffset", GLfloat(job.marginX), GLfloat(job.marginY));
++            e->upProgram->setUniformValue("uScale",
++                                          GLfloat(1.0 / (job.factorX * smallW)),
++                                          GLfloat(1.0 / (job.factorY * smallH)));
++            f->glDrawArrays(GL_TRIANGLES, 0, 3);
++            e->upProgram->release();
++        }
++    } else if (ok && job.kind == Kind::Gaussian) {
+         // horizontal: the full input height, into a float texture
+         const int midW = job.outW;
+         const int midH = job.inH;
+@@ -351,6 +470,7 @@
+             e->blurProgram->setUniformValue("uSize", GLint(job.weightsX->size()));
+             setIVec2(e->blurProgram, "uDir", 1, 0);
+             setIVec2(e->blurProgram, "uSrcOffset", job.marginX, 0);
++            setIVec2(e->blurProgram, "uSrcSize", job.inW, job.inH);
+             e->blurProgram->setUniformValue("uPremultiply", 1);
+             e->blurProgram->setUniformValue("uFinal", 0);
+             f->glDrawArrays(GL_TRIANGLES, 0, 3);
+@@ -365,6 +485,7 @@
+             e->blurProgram->setUniformValue("uSize", GLint(job.weightsY->size()));
+             setIVec2(e->blurProgram, "uDir", 0, 1);
+             setIVec2(e->blurProgram, "uSrcOffset", 0, job.marginY);
++            setIVec2(e->blurProgram, "uSrcSize", midW, midH);
+             e->blurProgram->setUniformValue("uPremultiply", 0);
+             e->blurProgram->setUniformValue("uFinal", 1);
+             f->glDrawArrays(GL_TRIANGLES, 0, 3);
+@@ -450,10 +571,12 @@
+     return true;
+ }
+ 
+-QVector<float> gaussianWeights(qreal radius)
++/// above this sigma (px) a blur is done at a smaller size: the kernel stays
++/// short (patch 130: a 5000 px image with a big radius froze the canvas)
++const qreal SMALL_SIGMA = 4.0;
++
++QVector<float> gaussianWeightsForSigma(qreal sigma, int size)
+ {
+-    const int size = KisGaussianKernel::kernelSizeFromRadius(radius);
+-    const qreal sigma = KisGaussianKernel::sigmaFromRadius(radius);
+     const int center = size / 2;
+ 
+     QVector<float> weights(size);
+@@ -470,6 +593,18 @@
+     return weights;
+ }
+ 
++/// the kernel for \p radius, at the size divided by \p factor (1 or more)
++QVector<float> gaussianWeights(qreal radius, int *factor)
++{
++    const qreal sigma = KisGaussianKernel::sigmaFromRadius(radius);
++    *factor = qMax(1, int(sigma / SMALL_SIGMA));
++    if (*factor == 1) {
++        return gaussianWeightsForSigma(sigma, KisGaussianKernel::kernelSizeFromRadius(radius));
++    }
++    const qreal smallSigma = sigma / *factor;
++    return gaussianWeightsForSigma(smallSigma, 2 * int(std::ceil(3 * smallSigma)) + 1);
++}
++
+ } // namespace
+ 
+ void KisNovaGpuFilter::prepare()
+@@ -544,6 +679,8 @@
+     QVector<quint8> lut;
+     QVector<float> weightsX;
+     QVector<float> weightsY;
++    int factorX = 1;
++    int factorY = 1;
+     int marginX = 0;
+     int marginY = 0;
+ 
+@@ -553,10 +690,13 @@
+         if (!ctf || !buildLut(ctf, config, device->colorSpace(), lut)) return false;
+     } else if (kind == Kind::Gaussian) {
+         const qreal scale = 1.0 / (1 << qMax(0, levelOfDetail));
+-        weightsX = gaussianWeights(config->getDouble("horizRadius", 5) * scale);
+-        weightsY = gaussianWeights(config->getDouble("vertRadius", 5) * scale);
+-        marginX = weightsX.size() / 2;
+-        marginY = weightsY.size() / 2;
++        const qreal radiusX = config->getDouble("horizRadius", 5) * scale;
++        const qreal radiusY = config->getDouble("vertRadius", 5) * scale;
++        weightsX = gaussianWeights(radiusX, &factorX);
++        weightsY = gaussianWeights(radiusY, &factorY);
++        // the margins the full-size kernels reach
++        marginX = KisGaussianKernel::kernelSizeFromRadius(radiusX) / 2;
++        marginY = KisGaussianKernel::kernelSizeFromRadius(radiusY) / 2;
+     } else {
+         return false;
+     }
+@@ -584,6 +724,8 @@
+             job.lut = &lut;
+             job.weightsX = &weightsX;
+             job.weightsY = &weightsY;
++            job.factorX = factorX;
++            job.factorY = factorY;
+ 
+             if (!runOnGlThread(e, job)) {
+                 if (!job.unsupported) {
