@@ -1,0 +1,1282 @@
+Krita Nova 129 - Filter dialog previews on the GPU, at full resolution
+
+The coarse preview of patch 77 is off by default (kritarc [filterdialog]
+novaCoarsePreview=true brings it back): previews stay at full resolution.
+
+1. Instant canvas preview (KisNovaCanvasPreviewFilter). For a color
+   adjustment, when the adjusted layer is all that is seen - the only
+   visible layer at the top level, normal, 100%, no masks, no selection, a
+   transparent image background, one frame - and the canvas shows the
+   image's colors unconverted, the canvas draws the image through the
+   adjustment's 3D table as a display filter (like OCIO's): moving a slider
+   only redraws the screen, the layer is not touched. Not with an OCIO
+   display filter in use.
+
+2. GPU filtering (KisNovaGpuFilter) otherwise: the preview stroke filters
+   the layer on the GPU, in 1024 px tiles, on a thread with its own
+   offscreen context (made like the canvas one: OpenGL 3.3 or ES 3.0):
+   - every color adjustment (KisColorTransformationFilter): the filter's own
+     transformation is run on the CPU over a 65^3 lattice of colors and the
+     GPU looks each pixel up in that 3D table (trilinear);
+   - Gaussian Blur: separable, two passes through a float texture, alpha
+     weighted, the kernel of KisGaussianKernel (needs float render targets;
+     on OpenGL ES EXT_color_buffer_(half_)float).
+   When the GPU cannot (other filters, not 8-bit RGBA, locked channels,
+   too big, no float targets) the CPU filters as before; when the GPU fails
+   the CPU filters from then on.
+
+Both are previews: OK filters again on the CPU, exactly. kritarc
+[filterdialog] novaGpuPreview=false turns both off.
+
+diff --git a/libs/ui/CMakeLists.txt b/libs/ui/CMakeLists.txt
+--- a/libs/ui/CMakeLists.txt
++++ b/libs/ui/CMakeLists.txt
+@@ -191,6 +191,7 @@
+     opengl/KisScreenInformationAdapter.cpp
+     opengl/KisOpenGLBufferCircularStorage.cpp
+     opengl/KisOpenGLSync.cpp
++    opengl/KisNovaGpuFilter.cpp
+     opengl/KisOpenGLBufferCreationGuard.cpp
+     opengl/KisOpenGLCanvasRenderer.cpp
+     opengl/KisOpenGLContextSwitchLock.cpp
+diff --git a/libs/ui/dialogs/kis_dlg_filter.h b/libs/ui/dialogs/kis_dlg_filter.h
+--- a/libs/ui/dialogs/kis_dlg_filter.h
++++ b/libs/ui/dialogs/kis_dlg_filter.h
+@@ -42,10 +42,16 @@
+     void adjustSize();
+ 
+ private:
+-    void startApplyingFilter(KisFilterConfigurationSP config, const QRect &previewRect = QRect());
++    void startApplyingFilter(KisFilterConfigurationSP config, const QRect &previewRect = QRect(),
++                             bool novaAllowGpu = false);
+     /// Krita Nova: the canvas area to preview (visible part + margin), empty = all
+     QRect previewArea() const;
+     void setDialogTitle(KisFilterSP f);
++    /// Krita Nova (patch 131): show \p config instantly on the canvas when
++    /// that is exact (see KisNovaCanvasPreviewFilter); false: not possible
++    bool novaShowOnCanvas(KisFilterConfigurationSP config);
++    /// Krita Nova (patch 131): take the instant preview off the canvas
++    void novaRemoveCanvasPreview();
+ 
+ 
+ private Q_SLOTS:
+diff --git a/libs/ui/dialogs/kis_dlg_filter.cpp b/libs/ui/dialogs/kis_dlg_filter.cpp
+--- a/libs/ui/dialogs/kis_dlg_filter.cpp
++++ b/libs/ui/dialogs/kis_dlg_filter.cpp
+@@ -29,6 +29,12 @@
+ #include <kis_image.h>
+ #include "kis_signal_compressor.h"
+ #include <kis_icon_utils.h>
++#include "opengl/KisNovaGpuFilter.h"
++#include <KoCompositeOpRegistry.h>
++#include <KoColorSpaceRegistry.h>
++#include "canvas/kis_display_color_converter.h"
++#include <kis_group_layer.h>
++#include <filter/kis_filter_registry.h>
+ 
+ #include <kstandardguiitem.h>
+ 
+@@ -68,6 +74,10 @@
+     bool novaCoarse {false};
+     bool novaFirstPreviewDone {false};
+     bool novaCoarseAllowed {true};
++    bool novaGpuAllowed {true}; ///< patch 130: previews on the GPU
++    /// patch 131: the instant preview on the canvas, while it is shown
++    QSharedPointer<KisNovaCanvasPreviewFilter> novaCanvasPreview;
++    bool novaCanvasPreviewShown {false};
+     void setCoarse(bool coarse)
+     {
+         if (novaCoarse == coarse) return;
+@@ -135,8 +145,16 @@
+     restoreGeometry(KisConfig(true).readEntry("filterdialog/geometry", QByteArray()));
+     connect(&d->updateCompressor, SIGNAL(timeout()), this, SLOT(updatePreview()));
+ 
+-    // Krita Nova: coarse preview while the settings change
+-    d->novaCoarseAllowed = group.readEntry("novaCoarsePreview", true);
++    // Krita Nova: coarse preview while the settings change. Off by default
++    // since patch 129 (the GPU preview keeps full resolution); kritarc
++    // [filterdialog] novaCoarsePreview=true turns it back on
++    d->novaCoarseAllowed = group.readEntry("novaCoarsePreview", false);
++    // Krita Nova (patch 130): previews on the GPU, full resolution;
++    // kritarc [filterdialog] novaGpuPreview=false turns it off
++    d->novaGpuAllowed = group.readEntry("novaGpuPreview", true);
++    if (d->novaGpuAllowed) {
++        KisNovaGpuFilter::prepare();
++    }
+     d->novaIdleTimer.setSingleShot(true);
+     d->novaIdleTimer.setInterval(450);
+     connect(&d->novaIdleTimer, &QTimer::timeout, this, [this]() {
+@@ -156,6 +174,7 @@
+ 
+ KisDlgFilter::~KisDlgFilter()
+ {
++    novaRemoveCanvasPreview();
+     d->setCoarse(false);
+     KisConfig(false).writeEntry("filterdialog/geometry", saveGeometry());
+     delete d;
+@@ -177,7 +196,8 @@
+     setWindowTitle(filter.isNull() ? i18nc("@title:window", "Filter") : i18nc("@title:window", "Filter: %1", filter->name()));
+ }
+ 
+-void KisDlgFilter::startApplyingFilter(KisFilterConfigurationSP config, const QRect &previewRect)
++void KisDlgFilter::startApplyingFilter(KisFilterConfigurationSP config, const QRect &previewRect,
++                                       bool novaAllowGpu)
+ {
+     if (!d->uiFilterDialog.filterSelection->configuration()) return;
+ 
+@@ -186,7 +206,7 @@
+     }
+ 
+     d->previewArea = previewRect;
+-    d->filterManager->apply(config, previewRect);
++    d->filterManager->apply(config, previewRect, novaAllowGpu && d->novaGpuAllowed);
+ }
+ 
+ QRect KisDlgFilter::previewArea() const
+@@ -232,7 +252,13 @@
+ 
+     if (d->uiFilterDialog.checkBoxPreview->isChecked()) {
+         KisFilterConfigurationSP config(d->uiFilterDialog.filterSelection->configuration());
+-        startApplyingFilter(config, previewArea());
++        // Krita Nova (patch 131): instantly on the canvas when that is exact
++        if (novaShowOnCanvas(config)) {
++            d->novaFirstPreviewDone = true;
++            return;
++        }
++        novaRemoveCanvasPreview();
++        startApplyingFilter(config, previewArea(), true);
+         d->novaFirstPreviewDone = true;
+     }
+ 
+@@ -249,14 +275,82 @@
+     QMetaObject::invokeMethod(this, "adjustSize", Qt::QueuedConnection);
+ }
+ 
++bool KisDlgFilter::novaShowOnCanvas(KisFilterConfigurationSP config)
++{
++    if (!d->novaGpuAllowed || !config) return false;
++
++    KisCanvas2 *canvas = d->view->canvasBase();
++    KisImageSP image = d->view->image();
++    KisFilterSP filter = KisFilterRegistry::instance()->value(config->name());
++    if (!canvas || !image || !filter || !d->node || !canvas->canvasIsOpenGL()) return false;
++
++    // another display filter (OCIO) is in use
++    QSharedPointer<KisDisplayFilter> current = canvas->displayFilter();
++    if (current && current != d->novaCanvasPreview) return false;
++
++    // exact only when the layer is all that is seen
++    KisPaintLayer *layer = qobject_cast<KisPaintLayer*>(d->node.data());
++    if (!layer || layer->parent().data() != image->root().data()) return false;
++    if (!layer->visible() || layer->opacity() != OPACITY_OPAQUE_U8 ||
++        layer->compositeOpId() != COMPOSITE_OVER || layer->childCount() > 0) {
++        return false;
++    }
++    for (KisNodeSP child = image->root()->firstChild(); child; child = child->nextSibling()) {
++        if (child != d->node && child->visible()) return false;
++    }
++    if (d->view->selection()) return false;
++    if (image->defaultProjectionColor().opacityU8() != OPACITY_TRANSPARENT_U8) return false;
++    if (d->uiFilterDialog.chkFilterSelectedFrames->isChecked()) return false;
++
++    // the canvas shows the image's own colors (no conversion between)
++    const KoColorSpace *cs = layer->paintDevice()->colorSpace();
++    if (!(*cs == *image->colorSpace()) ||
++        !canvas->displayColorConverter()->canSkipDisplayConversion(cs)) {
++        return false;
++    }
++
++    if (!d->novaCanvasPreview) {
++        d->novaCanvasPreview.reset(new KisNovaCanvasPreviewFilter());
++    }
++    if (!d->novaCanvasPreview->setFilter(filter, config, cs)) return false;
++
++    // the layer itself stays as it is while the canvas shows the preview
++    if (d->filterManager->isStrokeRunning()) {
++        d->filterManager->cancelRunningStroke();
++    }
++
++    if (!d->novaCanvasPreviewShown) {
++        d->novaCanvasPreviewShown = true;
++        canvas->setDisplayFilter(d->novaCanvasPreview);
++    }
++    canvas->updateCanvas();
++    return true;
++}
++
++void KisDlgFilter::novaRemoveCanvasPreview()
++{
++    if (!d->novaCanvasPreviewShown) return;
++    d->novaCanvasPreviewShown = false;
++
++    KisCanvas2 *canvas = d->view ? d->view->canvasBase() : nullptr;
++    if (canvas && canvas->displayFilter() == d->novaCanvasPreview) {
++        canvas->setDisplayFilter(QSharedPointer<KisDisplayFilter>());
++    }
++}
++
+ void KisDlgFilter::slotOnAccept()
+ {
++    // Krita Nova (patch 131): the canvas preview off; the layer is filtered
++    novaRemoveCanvasPreview();
++
+     // Krita Nova: a preview of the visible area only, or a coarse one, is
+     // filtered again, whole and at full resolution
+     d->novaIdleTimer.stop();
+     const bool wasCoarse = d->novaCoarse;
+     d->setCoarse(false);
+-    if (!d->filterManager->isStrokeRunning() || d->filterManager->isPartialPreview() || wasCoarse) {
++    // (patch 130: a GPU preview is close, not exact: the CPU filters again)
++    if (!d->filterManager->isStrokeRunning() || d->filterManager->isPartialPreview() || wasCoarse ||
++        d->filterManager->isGpuPreview()) {
+         KisFilterConfigurationSP config(d->uiFilterDialog.filterSelection->configuration());
+         startApplyingFilter(config);
+     }
+@@ -271,6 +365,7 @@
+ 
+ void KisDlgFilter::slotOnReject()
+ {
++    novaRemoveCanvasPreview();
+     d->novaIdleTimer.stop();
+     d->setCoarse(false);
+     if (d->filterManager->isStrokeRunning()) {
+@@ -310,8 +405,11 @@
+ {
+     if (checked) {
+         d->updateCompressor.start();
+-    } else if (d->filterManager->isStrokeRunning()) {
+-        d->filterManager->cancelRunningStroke();
++    } else {
++        novaRemoveCanvasPreview();
++        if (d->filterManager->isStrokeRunning()) {
++            d->filterManager->cancelRunningStroke();
++        }
+     }
+ 
+     KConfigGroup group( KSharedConfig::openConfig(), "filterdialog");
+diff --git a/libs/ui/kis_filter_manager.h b/libs/ui/kis_filter_manager.h
+--- a/libs/ui/kis_filter_manager.h
++++ b/libs/ui/kis_filter_manager.h
+@@ -39,9 +39,12 @@
+      * Krita Nova: a non-empty \p previewRect (image pixels) filters only that
+      * part, for a fast preview of the visible canvas area
+      */
+-    void apply(KisFilterConfigurationSP filterConfig, const QRect &previewRect = QRect());
++    void apply(KisFilterConfigurationSP filterConfig, const QRect &previewRect = QRect(),
++               bool novaAllowGpu = false);
+     //! Krita Nova: the running stroke filters only a part (a preview)
+     bool isPartialPreview() const;
++    /// Krita Nova (patch 130): the running stroke may filter on the GPU
++    bool isGpuPreview() const;
+     void finish();
+     //! Cancel current running stroke
+     void cancelRunningStroke();
+diff --git a/libs/ui/kis_filter_manager.cc b/libs/ui/kis_filter_manager.cc
+--- a/libs/ui/kis_filter_manager.cc
++++ b/libs/ui/kis_filter_manager.cc
+@@ -43,6 +43,7 @@
+ #include "krita_utils.h"
+ #include "kis_icon_utils.h"
+ #include "kis_layer_utils.h"
++#include "opengl/KisNovaGpuFilter.h"
+ #include <KisGlobalResourcesInterface.h>
+ 
+ struct KisFilterManager::Private {
+@@ -62,6 +63,7 @@
+ 
+     bool filterAllSelectedFrames = false;
+     bool partialPreview = false; ///< Krita Nova: the running stroke filters only a part
++    bool gpuPreview = false; ///< Krita Nova (patch 130): the running stroke may use the GPU
+ 
+     KisSignalMapper actionsMapper;
+ 
+@@ -267,7 +269,8 @@
+     }
+ }
+ 
+-void KisFilterManager::apply(KisFilterConfigurationSP _filterConfig, const QRect &previewRect)
++void KisFilterManager::apply(KisFilterConfigurationSP _filterConfig, const QRect &previewRect,
++                             bool novaAllowGpu)
+ {
+     KisFilterConfigurationSP filterConfig = _filterConfig->cloneWithResourcesSnapshot();
+ 
+@@ -310,6 +313,12 @@
+     // (only filters working in patches filter a part, see KisFilterStrokeStrategy)
+     d->partialPreview = !previewRect.isEmpty() && filter->supportsThreading();
+ 
++    // Krita Nova (patch 130)
++    KisNodeSP activeNode = d->view->activeNode();
++    d->gpuPreview = novaAllowGpu && activeNode && activeNode->paintDevice() &&
++        KisNovaGpuFilter::canProcess(filter, filterConfig, activeNode->paintDevice()->colorSpace());
++    strategy->setNovaAllowGpu(d->gpuPreview);
++
+     d->currentStrokeId =
+         image->startStroke(strategy);
+ 
+@@ -393,6 +402,11 @@
+     return d->currentStrokeId && d->partialPreview;
+ }
+ 
++bool KisFilterManager::isGpuPreview() const
++{
++    return d->currentStrokeId && d->gpuPreview;
++}
++
+ bool KisFilterManager::isIdle() const
+ {
+     return !d->idleBarrierCookie;
+diff --git a/libs/ui/tool/strokes/kis_filter_stroke_strategy.h b/libs/ui/tool/strokes/kis_filter_stroke_strategy.h
+--- a/libs/ui/tool/strokes/kis_filter_stroke_strategy.h
++++ b/libs/ui/tool/strokes/kis_filter_stroke_strategy.h
+@@ -98,6 +98,13 @@
+      */
+     void setPreviewRect(const QRect &rect);
+ 
++    /**
++     * Krita Nova (patch 130): this is a preview of the filter dialog and may
++     * be filtered on the GPU (KisNovaGpuFilter); the dialog filters again on
++     * the CPU when OK is pressed.
++     */
++    void setNovaAllowGpu(bool value);
++
+ 
+     void initStrokeCallback() override;
+     void doStrokeCallback(KisStrokeJobData *data) override;
+diff --git a/libs/ui/tool/strokes/kis_filter_stroke_strategy.cpp b/libs/ui/tool/strokes/kis_filter_stroke_strategy.cpp
+--- a/libs/ui/tool/strokes/kis_filter_stroke_strategy.cpp
++++ b/libs/ui/tool/strokes/kis_filter_stroke_strategy.cpp
+@@ -21,6 +21,7 @@
+ #include "kis_painter.h"
+ #include "KisAnimAutoKey.h"
+ #include <commands_new/KisDisableDirtyRequestsCommand.h>
++#include "opengl/KisNovaGpuFilter.h"
+ 
+ 
+ struct KisFilterStrokeStrategy::Private {
+@@ -41,6 +42,7 @@
+         , levelOfDetail(0)
+         , cancelledUpdates(rhs.cancelledUpdates)
+         , previewRect(rhs.previewRect)
++        , novaAllowGpu(rhs.novaAllowGpu)
+     {
+         KIS_ASSERT_RECOVER_RETURN(!rhs.levelOfDetail);
+     }
+@@ -58,6 +60,7 @@
+     QRect nextExternalUpdateRect;
+     bool hasBeenLodCloned = false;
+     QRect previewRect; ///< Krita Nova: filter only this part (level of detail 0), empty = all
++    bool novaAllowGpu = false; ///< Krita Nova (patch 130): a preview, may use the GPU
+ };
+ 
+ struct SubTaskSharedData {
+@@ -181,6 +184,11 @@
+     m_d->previewRect = rect;
+ }
+ 
++void KisFilterStrokeStrategy::setNovaAllowGpu(bool value)
++{
++    m_d->novaAllowGpu = value;
++}
++
+ void KisFilterStrokeStrategy::initStrokeCallback()
+ {
+     KisStrokeStrategyUndoCommandBased::initStrokeCallback();
+@@ -264,28 +272,48 @@
+ 
+             QVector<KisRunnableStrokeJobData*> processJobs;
+ 
+-            if (shared->filter()->supportsThreading()) {
+-                // Split stroke into patches...
+-                QSize size = KritaUtils::optimalPatchSize();
+-                QVector<QRect> patches = KritaUtils::splitRectIntoPatches(shared->processRect, size);
+-
+-                Q_FOREACH (const QRect &patch, patches) {
+-                    if (!patch.isEmpty()) {
+-                        addJobConcurrent(processJobs, [patch, shared, progress](){
+-                            shared->filter()->processImpl(shared->filterDevice, patch,
++            auto addCpuJobs = [shared, progress](QVector<KisRunnableStrokeJobData*> &cpuJobs) {
++                if (shared->filter()->supportsThreading()) {
++                    // Split stroke into patches...
++                    QSize size = KritaUtils::optimalPatchSize();
++                    QVector<QRect> patches = KritaUtils::splitRectIntoPatches(shared->processRect, size);
++
++                    Q_FOREACH (const QRect &patch, patches) {
++                        if (!patch.isEmpty()) {
++                            KritaUtils::addJobConcurrent(cpuJobs, [patch, shared, progress](){
++                                shared->filter()->processImpl(shared->filterDevice, patch,
++                                                              shared->filterConfig().data(),
++                                                              progress->updater());
++                            });
++                        }
++                    }
++                } else {
++                    if (!shared->processRect.isEmpty()) {
++                        KritaUtils::addJobSequential(cpuJobs, [shared, progress](){
++                            shared->filter()->processImpl(shared->filterDevice, shared->processRect,
+                                                           shared->filterConfig().data(),
+                                                           progress->updater());
+                         });
+                     }
+                 }
++            };
++
++            // Krita Nova (patch 130): the dialog's preview on the GPU; when
++            // the GPU cannot, the CPU filters as usual
++            if (m_d->novaAllowGpu && !shared->processRect.isEmpty() &&
++                KisNovaGpuFilter::canProcess(shared->filter(), shared->filterConfig(),
++                                             shared->filterDevice->colorSpace())) {
++                KritaUtils::addJobSequential(processJobs, [this, shared, addCpuJobs](){
++                    if (!KisNovaGpuFilter::process(shared->filterDevice, shared->processRect,
++                                                   shared->filter(), shared->filterConfig(),
++                                                   shared->levelOfDetail())) {
++                        QVector<KisRunnableStrokeJobData*> cpuJobs;
++                        addCpuJobs(cpuJobs);
++                        runnableJobsInterface()->addRunnableJobs(cpuJobs);
++                    }
++                });
+             } else {
+-                if (!shared->processRect.isEmpty()) {
+-                    addJobSequential(processJobs, [shared, progress](){
+-                        shared->filter()->processImpl(shared->filterDevice, shared->processRect,
+-                                                      shared->filterConfig().data(),
+-                                                      progress->updater());
+-                    });
+-                }
++                addCpuJobs(processJobs);
+             }
+ 
+             runnableJobsInterface()->addRunnableJobs(processJobs);
+diff --git a/libs/ui/opengl/KisNovaGpuFilter.h b/libs/ui/opengl/KisNovaGpuFilter.h
+new file mode 100644
+--- /dev/null
++++ b/libs/ui/opengl/KisNovaGpuFilter.h
+@@ -0,0 +1,92 @@
++/*
++ *  SPDX-FileCopyrightText: 2026 Krita Nova contributors
++ *
++ *  SPDX-License-Identifier: GPL-2.0-or-later
++ */
++#ifndef KISNOVAGPUFILTER_H
++#define KISNOVAGPUFILTER_H
++
++#include "kritaui_export.h"
++
++#include <QRect>
++#include <kis_types.h>
++
++#include "canvas/kis_display_filter.h"
++
++class KoColorSpace;
++
++/**
++ * Krita Nova (patch 130): filters the preview of the filter dialog on the
++ * graphics card.
++ *
++ * - every color adjustment (filters that are a KisColorTransformationFilter):
++ *   the filter's own color transformation is run once on the CPU over a
++ *   65x65x65 lattice of colors, and the GPU looks every pixel up in that 3D
++ *   table (trilinear);
++ * - Gaussian Blur: a separable blur in two passes, alpha weighted, with the
++ *   same kernel as KisGaussianKernel.
++ *
++ * Only 8-bit RGBA layers, with no locked channels. The result is a preview:
++ * the dialog filters again on the CPU when OK is pressed.
++ *
++ * The GL work runs on a thread of its own with an offscreen context, made
++ * like Krita's canvas context (QSurfaceFormat::defaultFormat()): desktop
++ * OpenGL 3.3 core or OpenGL ES 3.0 (Android, ANGLE).
++ */
++class KRITAUI_EXPORT KisNovaGpuFilter
++{
++public:
++    /// Creates the offscreen surface; call it on the GUI thread once
++    /// before any preview (the filter dialog does)
++    static void prepare();
++
++    /// The GPU can filter this (cheap: no GL calls). False once the GPU failed.
++    static bool canProcess(const KisFilterSP filter,
++                           const KisFilterConfigurationSP config,
++                           const KoColorSpace *colorSpace);
++
++    /// Filters \p rect of \p device in place. Not on the GUI thread.
++    /// False when the GPU could not do it: then nothing was written.
++    static bool process(KisPaintDeviceSP device,
++                        const QRect &rect,
++                        const KisFilterSP filter,
++                        const KisFilterConfigurationSP config,
++                        int levelOfDetail);
++};
++
++/**
++ * Krita Nova (patch 131): the instant preview. The canvas draws the image
++ * through the color adjustment's 3D table (a display filter, like OCIO's),
++ * so moving a slider only redraws the screen. It is exact only when the
++ * adjusted layer is all that is seen, so the filter dialog uses it when the
++ * layer is the only visible one (normal, 100%, no masks, no selection) and
++ * the canvas shows the image's colors unconverted; otherwise
++ * KisNovaGpuFilter previews.
++ */
++class KRITAUI_EXPORT KisNovaCanvasPreviewFilter : public KisDisplayFilter
++{
++public:
++    KisNovaCanvasPreviewFilter();
++    ~KisNovaCanvasPreviewFilter() override;
++
++    /// the adjustment to show; false when it cannot be shown this way
++    bool setFilter(const KisFilterSP filter,
++                   const KisFilterConfigurationSP config,
++                   const KoColorSpace *colorSpace);
++
++    QString program() const override;
++    void setupTextures(GLFunctions *f, QOpenGLShaderProgram *program) const override;
++    void filter(quint8 *pixels, quint32 numPixels) override;
++    void approximateInverseTransformation(quint8 *pixels, quint32 numPixels) override;
++    void approximateForwardTransformation(quint8 *pixels, quint32 numPixels) override;
++    bool useInternalColorManagement() const override;
++    KisExposureGammaCorrectionInterface *correctionInterface() const override;
++    bool lockCurrentColorVisualRepresentation() const override;
++    bool updateShader() override;
++
++private:
++    struct Private;
++    Private *const m_d;
++};
++
++#endif // KISNOVAGPUFILTER_H
+diff --git a/libs/ui/opengl/KisNovaGpuFilter.cpp b/libs/ui/opengl/KisNovaGpuFilter.cpp
+new file mode 100644
+--- /dev/null
++++ b/libs/ui/opengl/KisNovaGpuFilter.cpp
+@@ -0,0 +1,732 @@
++/*
++ *  SPDX-FileCopyrightText: 2026 Krita Nova contributors
++ *
++ *  SPDX-License-Identifier: GPL-2.0-or-later
++ */
++#include "KisNovaGpuFilter.h"
++
++#include <cmath>
++
++#include <QCoreApplication>
++#include <QMutex>
++#include <QMutexLocker>
++#include <QOffscreenSurface>
++#include <QOpenGLContext>
++#include <QOpenGLExtraFunctions>
++#include <QOpenGLFunctions>
++#include <QOpenGLShaderProgram>
++#include <QScopedPointer>
++#include <QSurfaceFormat>
++#include <QThread>
++#include <QVector>
++
++#include <KoColorModelStandardIds.h>
++#include <KoColorSpace.h>
++#include <KoColorTransformation.h>
++
++#include <filter/kis_color_transformation_filter.h>
++#include <filter/kis_filter.h>
++#include <filter/kis_filter_configuration.h>
++#include <kis_debug.h>
++#include <kis_gaussian_kernel.h>
++#include <kis_paint_device.h>
++
++#include "opengl/kis_opengl.h"
++
++// some of these are missing from the OpenGL ES 2 headers Qt may use
++#ifndef GL_TEXTURE_3D
++#define GL_TEXTURE_3D 0x806F
++#endif
++#ifndef GL_TEXTURE_WRAP_R
++#define GL_TEXTURE_WRAP_R 0x8072
++#endif
++#ifndef GL_RGBA8
++#define GL_RGBA8 0x8058
++#endif
++#ifndef GL_RGBA16F
++#define GL_RGBA16F 0x881A
++#endif
++#ifndef GL_R32F
++#define GL_R32F 0x822E
++#endif
++#ifndef GL_RED
++#define GL_RED 0x1903
++#endif
++
++namespace {
++
++enum class Kind { None, Lut, Gaussian };
++
++const int LUT_SIZE = 65;
++const int TILE = 1024; ///< output tile: short GPU jobs (no driver timeouts)
++
++Kind kindOf(const KisFilterSP filter, const KisFilterConfigurationSP config, const KoColorSpace *cs)
++{
++    if (!filter || !config || !cs) return Kind::None;
++
++    // 8-bit RGBA: memory order B, G, R, A
++    if (cs->colorModelId() != RGBAColorModelID ||
++        cs->colorDepthId() != Integer8BitsColorDepthID) {
++        return Kind::None;
++    }
++
++    // locked channels: the CPU keeps them
++    const QBitArray flags = config->channelFlags();
++    if (!flags.isEmpty() && flags.count(true) != flags.size()) return Kind::None;
++
++    if (filter->id() == QLatin1String("gaussian blur")) return Kind::Gaussian;
++    if (dynamic_cast<const KisColorTransformationFilter*>(filter.data())) return Kind::Lut;
++    return Kind::None;
++}
++
++const char *VERTEX_SHADER =
++    "void main() {\n"
++    "    // one triangle that covers the viewport\n"
++    "    vec2 p = vec2(gl_VertexID == 1 ? 3.0 : -1.0, gl_VertexID == 2 ? 3.0 : -1.0);\n"
++    "    gl_Position = vec4(p, 0.0, 1.0);\n"
++    "}\n";
++
++// source texels are B, G, R, A (Krita's 8-bit RGBA in memory)
++const char *LUT_SHADER =
++    "uniform sampler2D uSrc;\n"
++    "uniform sampler3D uLut;\n"
++    "uniform float uLutScale;\n"
++    "uniform float uLutOffset;\n"
++    "uniform ivec2 uSrcOffset;\n"
++    "out vec4 fragColor;\n"
++    "void main() {\n"
++    "    vec4 c = texelFetch(uSrc, ivec2(gl_FragCoord.xy) + uSrcOffset, 0);\n"
++    "    vec3 o = texture(uLut, c.bgr * uLutScale + uLutOffset).rgb;\n"
++    "    fragColor = vec4(o.b, o.g, o.r, c.a);\n"
++    "}\n";
++
++// one direction of a separable blur, colors weighted by alpha
++const char *BLUR_SHADER =
++    "uniform sampler2D uSrc;\n"
++    "uniform sampler2D uWeights;\n"
++    "uniform int uSize;\n"
++    "uniform ivec2 uDir;\n"
++    "uniform ivec2 uSrcOffset;\n"
++    "uniform int uPremultiply;\n"
++    "uniform int uFinal;\n"
++    "out vec4 fragColor;\n"
++    "void main() {\n"
++    "    ivec2 p = ivec2(gl_FragCoord.xy) + uSrcOffset;\n"
++    "    int halfSize = uSize / 2;\n"
++    "    vec4 acc = vec4(0.0);\n"
++    "    for (int i = 0; i < uSize; i++) {\n"
++    "        vec4 c = texelFetch(uSrc, p + uDir * (i - halfSize), 0);\n"
++    "        if (uPremultiply == 1) c = vec4(c.rgb * c.a, c.a);\n"
++    "        acc += c * texelFetch(uWeights, ivec2(i, 0), 0).r;\n"
++    "    }\n"
++    "    if (uFinal == 1) {\n"
++    "        acc.rgb = acc.a > 0.0 ? acc.rgb / acc.a : vec3(0.0);\n"
++    "        acc = clamp(acc, 0.0, 1.0);\n"
++    "    }\n"
++    "    fragColor = acc;\n"
++    "}\n";
++
++struct Engine
++{
++    QMutex initMutex;
++    bool prepared = false;
++    QAtomicInt failed {0};
++
++    QThread thread;
++    QObject *threadObject = nullptr; ///< lives on thread: runs the GL work
++    QOffscreenSurface *surface = nullptr;
++    QOpenGLContext *context = nullptr;
++
++    // on the GL thread
++    bool glReady = false;
++    bool floatTargets = false;
++    int maxTextureSize = 0;
++    GLuint vao = 0;
++    QOpenGLShaderProgram *lutProgram = nullptr;
++    QOpenGLShaderProgram *blurProgram = nullptr;
++};
++
++Engine *engine()
++{
++    // never deleted: its context and surface must not die after the application
++    static Engine *s_engine = new Engine();
++    return s_engine;
++}
++
++bool initGL(Engine *e)
++{
++    if (e->glReady) return true;
++
++    if (!e->context->makeCurrent(e->surface)) {
++        warnOpenGL << "Krita Nova GPU filter: cannot make the context current";
++        return false;
++    }
++
++    const QSurfaceFormat format = e->context->format();
++    const bool es = e->context->isOpenGLES();
++    if (format.majorVersion() < 3 ||
++        (!es && format.majorVersion() == 3 && format.minorVersion() < 3)) {
++        warnOpenGL << "Krita Nova GPU filter: needs OpenGL 3.3 or OpenGL ES 3.0, have" << format.majorVersion() << format.minorVersion();
++        return false;
++    }
++
++    QOpenGLExtraFunctions *f = e->context->extraFunctions();
++
++    const QByteArray header = es ?
++        QByteArray("#version 300 es\nprecision highp float;\nprecision highp int;\nprecision highp sampler2D;\nprecision highp sampler3D;\n") :
++        QByteArray("#version 330 core\n");
++
++    auto makeProgram = [&](const char *fragment) -> QOpenGLShaderProgram* {
++        QOpenGLShaderProgram *program = new QOpenGLShaderProgram();
++        QByteArray vertexSource(header);
++        vertexSource.append(VERTEX_SHADER);
++        QByteArray fragmentSource(header);
++        fragmentSource.append(fragment);
++        if (!program->addShaderFromSourceCode(QOpenGLShader::Vertex, vertexSource) ||
++            !program->addShaderFromSourceCode(QOpenGLShader::Fragment, fragmentSource) ||
++            !program->link()) {
++            warnOpenGL << "Krita Nova GPU filter: shader failed" << program->log();
++            delete program;
++            return nullptr;
++        }
++        return program;
++    };
++
++    e->lutProgram = makeProgram(LUT_SHADER);
++    e->blurProgram = makeProgram(BLUR_SHADER);
++    if (!e->lutProgram || !e->blurProgram) return false;
++
++    f->glGenVertexArrays(1, &e->vao);
++    f->glGetIntegerv(GL_MAX_TEXTURE_SIZE, &e->maxTextureSize);
++
++    e->floatTargets = !es ||
++        e->context->hasExtension("GL_EXT_color_buffer_float") ||
++        e->context->hasExtension("GL_EXT_color_buffer_half_float");
++
++    e->glReady = true;
++    return true;
++}
++
++GLuint makeTexture2D(QOpenGLExtraFunctions *f, GLint internalFormat, int w, int h,
++                     GLenum format, GLenum type, const void *data)
++{
++    GLuint tex = 0;
++    f->glGenTextures(1, &tex);
++    f->glBindTexture(GL_TEXTURE_2D, tex);
++    f->glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_NEAREST);
++    f->glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_NEAREST);
++    f->glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
++    f->glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
++    f->glPixelStorei(GL_UNPACK_ALIGNMENT, 1);
++    f->glTexImage2D(GL_TEXTURE_2D, 0, internalFormat, w, h, 0, format, type, data);
++    return tex;
++}
++
++/// a framebuffer drawing into \p tex; 0 when it is not complete
++GLuint makeTarget(QOpenGLExtraFunctions *f, GLuint tex)
++{
++    GLuint fbo = 0;
++    f->glGenFramebuffers(1, &fbo);
++    f->glBindFramebuffer(GL_FRAMEBUFFER, fbo);
++    f->glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, tex, 0);
++    if (f->glCheckFramebufferStatus(GL_FRAMEBUFFER) != GL_FRAMEBUFFER_COMPLETE) {
++        f->glBindFramebuffer(GL_FRAMEBUFFER, 0);
++        f->glDeleteFramebuffers(1, &fbo);
++        return 0;
++    }
++    return fbo;
++}
++
++struct Job
++{
++    Kind kind = Kind::None;
++    // the input: the output rect with margins, B,G,R,A bytes
++    QVector<quint8> input;
++    int inW = 0;
++    int inH = 0;
++    int marginX = 0;
++    int marginY = 0;
++    int outW = 0;
++    int outH = 0;
++    // color adjustment: R,G,B,A texels, red fastest
++    const QVector<quint8> *lut = nullptr;
++    // blur
++    const QVector<float> *weightsX = nullptr;
++    const QVector<float> *weightsY = nullptr;
++    // the result, B,G,R,A bytes
++    QVector<quint8> output;
++    // the GPU cannot do this one (too big, no float targets): not a failure
++    bool unsupported = false;
++};
++
++bool runJob(Engine *e, Job &job)
++{
++    if (!initGL(e)) return false;
++
++    QOpenGLExtraFunctions *f = e->context->extraFunctions();
++    if (job.inW > e->maxTextureSize || job.inH > e->maxTextureSize ||
++        (job.kind == Kind::Gaussian && !e->floatTargets)) {
++        job.unsupported = true;
++        return false;
++    }
++
++    auto setIVec2 = [f](QOpenGLShaderProgram *program, const char *name, int x, int y) {
++        f->glUniform2i(program->uniformLocation(name), x, y);
++    };
++
++    bool ok = true;
++    QVector<GLuint> textures;
++    QVector<GLuint> framebuffers;
++
++    f->glBindVertexArray(e->vao);
++    f->glDisable(GL_BLEND);
++    f->glDisable(GL_DEPTH_TEST);
++    f->glDisable(GL_SCISSOR_TEST);
++
++    const GLuint src = makeTexture2D(f, GL_RGBA8, job.inW, job.inH, GL_RGBA, GL_UNSIGNED_BYTE, job.input.constData());
++    textures << src;
++
++    const GLuint result = makeTexture2D(f, GL_RGBA8, job.outW, job.outH, GL_RGBA, GL_UNSIGNED_BYTE, nullptr);
++    textures << result;
++    const GLuint resultFbo = makeTarget(f, result);
++    if (!resultFbo) ok = false;
++    framebuffers << resultFbo;
++
++    if (ok && job.kind == Kind::Lut) {
++        GLuint lut = 0;
++        f->glGenTextures(1, &lut);
++        textures << lut;
++        f->glActiveTexture(GL_TEXTURE1);
++        f->glBindTexture(GL_TEXTURE_3D, lut);
++        f->glTexParameteri(GL_TEXTURE_3D, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
++        f->glTexParameteri(GL_TEXTURE_3D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
++        f->glTexParameteri(GL_TEXTURE_3D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
++        f->glTexParameteri(GL_TEXTURE_3D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
++        f->glTexParameteri(GL_TEXTURE_3D, GL_TEXTURE_WRAP_R, GL_CLAMP_TO_EDGE);
++        f->glTexImage3D(GL_TEXTURE_3D, 0, GL_RGBA8, LUT_SIZE, LUT_SIZE, LUT_SIZE, 0,
++                        GL_RGBA, GL_UNSIGNED_BYTE, job.lut->constData());
++
++        f->glActiveTexture(GL_TEXTURE0);
++        f->glBindTexture(GL_TEXTURE_2D, src);
++
++        f->glBindFramebuffer(GL_FRAMEBUFFER, resultFbo);
++        f->glViewport(0, 0, job.outW, job.outH);
++        e->lutProgram->bind();
++        e->lutProgram->setUniformValue("uSrc", 0);
++        e->lutProgram->setUniformValue("uLut", 1);
++        e->lutProgram->setUniformValue("uLutScale", GLfloat(LUT_SIZE - 1) / LUT_SIZE);
++        e->lutProgram->setUniformValue("uLutOffset", 0.5f / LUT_SIZE);
++        setIVec2(e->lutProgram, "uSrcOffset", job.marginX, job.marginY);
++        f->glDrawArrays(GL_TRIANGLES, 0, 3);
++        e->lutProgram->release();
++        f->glBindTexture(GL_TEXTURE_3D, 0);
++    }
++
++    if (ok && job.kind == Kind::Gaussian) {
++        // horizontal: the full input height, into a float texture
++        const int midW = job.outW;
++        const int midH = job.inH;
++        const GLuint mid = makeTexture2D(f, GL_RGBA16F, midW, midH, GL_RGBA, GL_FLOAT, nullptr);
++        textures << mid;
++        const GLuint midFbo = makeTarget(f, mid);
++        framebuffers << midFbo;
++
++        const GLuint weightsX = makeTexture2D(f, GL_R32F, job.weightsX->size(), 1, GL_RED, GL_FLOAT, job.weightsX->constData());
++        const GLuint weightsY = makeTexture2D(f, GL_R32F, job.weightsY->size(), 1, GL_RED, GL_FLOAT, job.weightsY->constData());
++        textures << weightsX << weightsY;
++
++        if (!midFbo) {
++            ok = false;
++        } else {
++            e->blurProgram->bind();
++            e->blurProgram->setUniformValue("uSrc", 0);
++            e->blurProgram->setUniformValue("uWeights", 1);
++
++            f->glBindFramebuffer(GL_FRAMEBUFFER, midFbo);
++            f->glViewport(0, 0, midW, midH);
++            f->glActiveTexture(GL_TEXTURE0);
++            f->glBindTexture(GL_TEXTURE_2D, src);
++            f->glActiveTexture(GL_TEXTURE1);
++            f->glBindTexture(GL_TEXTURE_2D, weightsX);
++            e->blurProgram->setUniformValue("uSize", GLint(job.weightsX->size()));
++            setIVec2(e->blurProgram, "uDir", 1, 0);
++            setIVec2(e->blurProgram, "uSrcOffset", job.marginX, 0);
++            e->blurProgram->setUniformValue("uPremultiply", 1);
++            e->blurProgram->setUniformValue("uFinal", 0);
++            f->glDrawArrays(GL_TRIANGLES, 0, 3);
++
++            // vertical: into the result
++            f->glBindFramebuffer(GL_FRAMEBUFFER, resultFbo);
++            f->glViewport(0, 0, job.outW, job.outH);
++            f->glActiveTexture(GL_TEXTURE0);
++            f->glBindTexture(GL_TEXTURE_2D, mid);
++            f->glActiveTexture(GL_TEXTURE1);
++            f->glBindTexture(GL_TEXTURE_2D, weightsY);
++            e->blurProgram->setUniformValue("uSize", GLint(job.weightsY->size()));
++            setIVec2(e->blurProgram, "uDir", 0, 1);
++            setIVec2(e->blurProgram, "uSrcOffset", 0, job.marginY);
++            e->blurProgram->setUniformValue("uPremultiply", 0);
++            e->blurProgram->setUniformValue("uFinal", 1);
++            f->glDrawArrays(GL_TRIANGLES, 0, 3);
++            e->blurProgram->release();
++
++            f->glActiveTexture(GL_TEXTURE1);
++            f->glBindTexture(GL_TEXTURE_2D, 0);
++            f->glActiveTexture(GL_TEXTURE0);
++        }
++    }
++
++    if (ok) {
++        job.output.resize(job.outW * job.outH * 4);
++        f->glBindFramebuffer(GL_FRAMEBUFFER, resultFbo);
++        f->glPixelStorei(GL_PACK_ALIGNMENT, 1);
++        f->glReadPixels(0, 0, job.outW, job.outH, GL_RGBA, GL_UNSIGNED_BYTE, job.output.data());
++        ok = f->glGetError() == GL_NO_ERROR;
++    }
++
++    f->glBindFramebuffer(GL_FRAMEBUFFER, 0);
++    f->glBindTexture(GL_TEXTURE_2D, 0);
++    for (GLuint fbo : framebuffers) {
++        if (fbo) f->glDeleteFramebuffers(1, &fbo);
++    }
++    f->glDeleteTextures(textures.size(), textures.constData());
++    f->glBindVertexArray(0);
++
++    return ok;
++}
++
++/// runs \p job on the GL thread and waits for it
++bool runOnGlThread(Engine *e, Job &job)
++{
++    bool ok = false;
++    QMetaObject::invokeMethod(e->threadObject, [e, &job, &ok]() {
++        ok = runJob(e, job);
++    }, Qt::BlockingQueuedConnection);
++    return ok;
++}
++
++/// the colors of a 3D lattice through the filter's own transformation
++bool buildLut(const KisColorTransformationFilter *filter,
++              const KisFilterConfigurationSP config,
++              const KoColorSpace *cs,
++              QVector<quint8> &lut)
++{
++    QScopedPointer<KoColorTransformation> transform(filter->createTransformation(cs, config));
++    if (!transform) return false;
++
++    const int n = LUT_SIZE;
++    const int count = n * n * n;
++    QVector<quint8> lattice(count * 4);
++    QVector<quint8> transformed(count * 4);
++
++    quint8 *p = lattice.data();
++    for (int b = 0; b < n; b++) {
++        for (int g = 0; g < n; g++) {
++            for (int r = 0; r < n; r++) {
++                p[0] = quint8(qRound(b * 255.0 / (n - 1)));
++                p[1] = quint8(qRound(g * 255.0 / (n - 1)));
++                p[2] = quint8(qRound(r * 255.0 / (n - 1)));
++                p[3] = 255;
++                p += 4;
++            }
++        }
++    }
++
++    transform->transform(lattice.constData(), transformed.data(), count);
++
++    // as an R, G, B texture; a filter that changes alpha is left to the CPU
++    lut.resize(count * 4);
++    const quint8 *s = transformed.constData();
++    quint8 *d = lut.data();
++    for (int i = 0; i < count; i++) {
++        if (s[3] != 255) return false;
++        d[0] = s[2];
++        d[1] = s[1];
++        d[2] = s[0];
++        d[3] = 255;
++        s += 4;
++        d += 4;
++    }
++    return true;
++}
++
++QVector<float> gaussianWeights(qreal radius)
++{
++    const int size = KisGaussianKernel::kernelSizeFromRadius(radius);
++    const qreal sigma = KisGaussianKernel::sigmaFromRadius(radius);
++    const int center = size / 2;
++
++    QVector<float> weights(size);
++    qreal sum = 0;
++    for (int i = 0; i < size; i++) {
++        const qreal d = center - i;
++        const qreal w = std::exp(-d * d / (2 * sigma * sigma));
++        weights[i] = float(w);
++        sum += w;
++    }
++    for (int i = 0; i < size; i++) {
++        weights[i] = float(weights[i] / sum);
++    }
++    return weights;
++}
++
++} // namespace
++
++void KisNovaGpuFilter::prepare()
++{
++    Engine *e = engine();
++    QMutexLocker l(&e->initMutex);
++    if (e->prepared) return;
++    e->prepared = true;
++
++    auto fail = [e]() { e->failed = 1; };
++
++    if (!KisOpenGL::hasOpenGL()) {
++        fail();
++        return;
++    }
++
++    e->surface = new QOffscreenSurface();
++    e->surface->setFormat(QSurfaceFormat::defaultFormat());
++    e->surface->create();
++    if (!e->surface->isValid()) {
++        warnOpenGL << "Krita Nova GPU filter: no offscreen surface";
++        fail();
++        return;
++    }
++
++    e->context = new QOpenGLContext();
++    e->context->setFormat(QSurfaceFormat::defaultFormat());
++    if (!e->context->create()) {
++        warnOpenGL << "Krita Nova GPU filter: no OpenGL context";
++        fail();
++        return;
++    }
++
++    e->thread.setObjectName("KritaNovaGpuFilter");
++    e->threadObject = new QObject();
++    e->threadObject->moveToThread(&e->thread);
++    e->context->moveToThread(&e->thread);
++    e->thread.start();
++
++    QObject::connect(qApp, &QCoreApplication::aboutToQuit, [e]() {
++        e->failed = 1;
++        e->thread.quit();
++        e->thread.wait();
++    });
++}
++
++bool KisNovaGpuFilter::canProcess(const KisFilterSP filter,
++                                  const KisFilterConfigurationSP config,
++                                  const KoColorSpace *colorSpace)
++{
++    Engine *e = engine();
++    {
++        QMutexLocker l(&e->initMutex);
++        if (!e->prepared) return false;
++    }
++    if (e->failed) return false;
++    return kindOf(filter, config, colorSpace) != Kind::None;
++}
++
++bool KisNovaGpuFilter::process(KisPaintDeviceSP device,
++                               const QRect &rect,
++                               const KisFilterSP filter,
++                               const KisFilterConfigurationSP config,
++                               int levelOfDetail)
++{
++    if (rect.isEmpty()) return true;
++    if (!canProcess(filter, config, device->colorSpace())) return false;
++    Engine *e = engine();
++
++    const Kind kind = kindOf(filter, config, device->colorSpace());
++
++    QVector<quint8> lut;
++    QVector<float> weightsX;
++    QVector<float> weightsY;
++    int marginX = 0;
++    int marginY = 0;
++
++    if (kind == Kind::Lut) {
++        const KisColorTransformationFilter *ctf =
++            dynamic_cast<const KisColorTransformationFilter*>(filter.data());
++        if (!ctf || !buildLut(ctf, config, device->colorSpace(), lut)) return false;
++    } else if (kind == Kind::Gaussian) {
++        const qreal scale = 1.0 / (1 << qMax(0, levelOfDetail));
++        weightsX = gaussianWeights(config->getDouble("horizRadius", 5) * scale);
++        weightsY = gaussianWeights(config->getDouble("vertRadius", 5) * scale);
++        marginX = weightsX.size() / 2;
++        marginY = weightsY.size() / 2;
++    } else {
++        return false;
++    }
++
++    // filter in tiles, all of them on the GPU first: nothing is written
++    // to the device unless every tile worked
++    struct Tile { QRect rect; QVector<quint8> pixels; };
++    QVector<Tile> tiles;
++
++    for (int y = rect.top(); y <= rect.bottom(); y += TILE) {
++        for (int x = rect.left(); x <= rect.right(); x += TILE) {
++            const QRect out = QRect(x, y, TILE, TILE) & rect;
++            const QRect in = out.adjusted(-marginX, -marginY, marginX, marginY);
++
++            Job job;
++            job.kind = kind;
++            job.inW = in.width();
++            job.inH = in.height();
++            job.marginX = marginX;
++            job.marginY = marginY;
++            job.outW = out.width();
++            job.outH = out.height();
++            job.input.resize(in.width() * in.height() * 4);
++            device->readBytes(job.input.data(), in);
++            job.lut = &lut;
++            job.weightsX = &weightsX;
++            job.weightsY = &weightsY;
++
++            if (!runOnGlThread(e, job)) {
++                if (!job.unsupported) {
++                    warnOpenGL << "Krita Nova GPU filter: failed, the CPU filters from now on";
++                    e->failed = 1;
++                }
++                return false;
++            }
++            tiles.append({out, job.output});
++        }
++    }
++
++    for (const Tile &tile : tiles) {
++        device->writeBytes(tile.pixels.constData(), tile.rect);
++    }
++    return true;
++}
++
++// ---------------------------------------------------------------------------
++// Krita Nova (patch 131): the instant preview, a display filter
++
++#include "canvas/kis_exposure_gamma_correction_interface.h"
++
++namespace {
++const int CANVAS_LUT_UNIT = 4; ///< texture unit of the table (the image is on 0)
++}
++
++struct KisNovaCanvasPreviewFilter::Private
++{
++    QVector<quint8> lut;
++    mutable bool dirty = true;
++    mutable GLuint texture = 0;
++    mutable QOpenGLContext *textureContext = nullptr;
++};
++
++KisNovaCanvasPreviewFilter::KisNovaCanvasPreviewFilter()
++    : m_d(new Private)
++{
++}
++
++KisNovaCanvasPreviewFilter::~KisNovaCanvasPreviewFilter()
++{
++    // the texture belongs to the canvas' context: delete it only there
++    QOpenGLContext *ctx = QOpenGLContext::currentContext();
++    if (m_d->texture && ctx && ctx == m_d->textureContext) {
++        ctx->functions()->glDeleteTextures(1, &m_d->texture);
++    }
++    delete m_d;
++}
++
++bool KisNovaCanvasPreviewFilter::setFilter(const KisFilterSP filter,
++                                           const KisFilterConfigurationSP config,
++                                           const KoColorSpace *colorSpace)
++{
++    if (kindOf(filter, config, colorSpace) != Kind::Lut) return false;
++    const KisColorTransformationFilter *ctf =
++        dynamic_cast<const KisColorTransformationFilter*>(filter.data());
++    QVector<quint8> lut;
++    if (!ctf || !buildLut(ctf, config, colorSpace, lut)) return false;
++    m_d->lut = lut;
++    m_d->dirty = true;
++    return true;
++}
++
++QString KisNovaCanvasPreviewFilter::program() const
++{
++    // texture3D is mapped to texture where needed (KisOpenGLShaderLoader)
++    return QString(
++        "uniform sampler3D novaPreviewLut;\n"
++        "vec4 OCIODisplay(vec4 col) {\n"
++        "    vec3 c = clamp(col.rgb, 0.0, 1.0);\n"
++        "    vec3 o = texture3D(novaPreviewLut, c * %1 + %2).rgb;\n"
++        "    return vec4(o, col.a);\n"
++        "}\n")
++        .arg(QString::number(double(LUT_SIZE - 1) / LUT_SIZE, 'f', 8))
++        .arg(QString::number(0.5 / LUT_SIZE, 'f', 8));
++}
++
++void KisNovaCanvasPreviewFilter::setupTextures(GLFunctions *f, QOpenGLShaderProgram *program) const
++{
++    QOpenGLContext *ctx = QOpenGLContext::currentContext();
++    if (!ctx || m_d->lut.isEmpty()) return;
++    QOpenGLExtraFunctions *ef = ctx->extraFunctions();
++    Q_UNUSED(f);
++
++    if (!m_d->texture || m_d->textureContext != ctx) {
++        ef->glGenTextures(1, &m_d->texture);
++        m_d->textureContext = ctx;
++        m_d->dirty = true;
++    }
++
++    ef->glActiveTexture(GL_TEXTURE0 + CANVAS_LUT_UNIT);
++    ef->glBindTexture(GL_TEXTURE_3D, m_d->texture);
++    if (m_d->dirty) {
++        ef->glTexParameteri(GL_TEXTURE_3D, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
++        ef->glTexParameteri(GL_TEXTURE_3D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
++        ef->glTexParameteri(GL_TEXTURE_3D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
++        ef->glTexParameteri(GL_TEXTURE_3D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
++        ef->glTexParameteri(GL_TEXTURE_3D, GL_TEXTURE_WRAP_R, GL_CLAMP_TO_EDGE);
++        ef->glPixelStorei(GL_UNPACK_ALIGNMENT, 1);
++        ef->glTexImage3D(GL_TEXTURE_3D, 0, GL_RGBA8, LUT_SIZE, LUT_SIZE, LUT_SIZE, 0,
++                         GL_RGBA, GL_UNSIGNED_BYTE, m_d->lut.constData());
++        m_d->dirty = false;
++    }
++    program->setUniformValue("novaPreviewLut", CANVAS_LUT_UNIT);
++    ef->glActiveTexture(GL_TEXTURE0);
++}
++
++void KisNovaCanvasPreviewFilter::filter(quint8 *pixels, quint32 numPixels)
++{
++    // the colors of the color selectors stay as they are
++    Q_UNUSED(pixels);
++    Q_UNUSED(numPixels);
++}
++
++void KisNovaCanvasPreviewFilter::approximateInverseTransformation(quint8 *pixels, quint32 numPixels)
++{
++    Q_UNUSED(pixels);
++    Q_UNUSED(numPixels);
++}
++
++void KisNovaCanvasPreviewFilter::approximateForwardTransformation(quint8 *pixels, quint32 numPixels)
++{
++    Q_UNUSED(pixels);
++    Q_UNUSED(numPixels);
++}
++
++bool KisNovaCanvasPreviewFilter::useInternalColorManagement() const
++{
++    return true;
++}
++
++KisExposureGammaCorrectionInterface *KisNovaCanvasPreviewFilter::correctionInterface() const
++{
++    return KisDumbExposureGammaCorrectionInterface::instance();
++}
++
++bool KisNovaCanvasPreviewFilter::lockCurrentColorVisualRepresentation() const
++{
++    return false;
++}
++
++bool KisNovaCanvasPreviewFilter::updateShader()
++{
++    return false;
++}
