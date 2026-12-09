@@ -1,0 +1,1222 @@
+Krita Nova 133 - GPU previews for Blur, Motion Blur, Lens Blur and Unsharp Mask
+
+- KisNovaGpuHooks (libs/image): filters in plugins blur or convolve on the
+  GPU while the dialog previews, without knowing about OpenGL. The UI
+  registers the GPU functions (KisNovaGpuFilter); the filter stroke opens a
+  PreviewScope around a GPU-allowed preview's processImpl() on each job;
+  tryGaussian() / tryConvolution() return false outside a scope or when the
+  GPU cannot, and the filter computes on the CPU as before.
+- Blur, Motion Blur and Lens Blur: their own kernel (KisConvolutionKernel)
+  goes to tryConvolution() before KisConvolutionPainter. On the GPU the
+  kernel is correlated as Krita does (anchor (w-1)/2, (h-1)/2, colors
+  weighted by alpha); kernels over 33 px run at a reduced size: the image
+  averaged in odd blocks, the kernel summed into the same blocks with its
+  anchor in the middle of one (no shift), convolved, scaled back bilinear.
+- Unsharp Mask: its blur goes through KisGaussianKernel::novaApplyGaussianFast:
+  the GPU while previewing, the three-box blur of patch 132 for big radii
+  (moved from the Gaussian Blur filter into KisGaussianKernel), else the
+  exact kernel. Its sharpening step stays on the CPU. OK is fast for big
+  radii too.
+- Previews only (8-bit RGBA, no locked channels); OK filters on the CPU.
+
+diff --git a/libs/image/CMakeLists.txt b/libs/image/CMakeLists.txt
+--- a/libs/image/CMakeLists.txt
++++ b/libs/image/CMakeLists.txt
+@@ -173,6 +173,7 @@
+    kis_convolution_kernel.cc
+    kis_convolution_painter.cc
+    kis_gaussian_kernel.cpp
++   KisNovaGpuHooks.cpp
+    kis_edge_detection_kernel.cpp
+    kis_cubic_curve.cpp
+    KisLevelsCurve.cpp
+diff --git a/libs/image/kis_gaussian_kernel.h b/libs/image/kis_gaussian_kernel.h
+--- a/libs/image/kis_gaussian_kernel.h
++++ b/libs/image/kis_gaussian_kernel.h
+@@ -44,6 +44,18 @@
+                               bool createTransaction = false,
+                               KisConvolutionBorderOp borderOp = BORDER_REPEAT);
+ 
++    /**
++     * Krita Nova (patches 132, 133): applyGaussian(), faster. On the GPU
++     * inside a KisNovaGpuHooks::PreviewScope; big blurs (sigma above 8 px)
++     * as three box blurs whose cost does not grow with the radius (8, 16 and
++     * 32-bit float channels, all channels); otherwise applyGaussian().
++     */
++    static void novaApplyGaussianFast(KisPaintDeviceSP device,
++                                      const QRect &rect,
++                                      qreal xRadius, qreal yRadius,
++                                      const QBitArray &channelFlags,
++                                      KoUpdater *progressUpdater);
++
+     static Eigen::Matrix<qreal, Eigen::Dynamic, Eigen::Dynamic> createLoGMatrix(qreal radius, qreal coeff, bool zeroCentered, bool includeWrappedArea);
+ 
+     static void applyLoG(KisPaintDeviceSP device,
+diff --git a/libs/image/kis_gaussian_kernel.cpp b/libs/image/kis_gaussian_kernel.cpp
+--- a/libs/image/kis_gaussian_kernel.cpp
++++ b/libs/image/kis_gaussian_kernel.cpp
+@@ -389,3 +389,210 @@
+         }
+     }
+ }
++
++#include <algorithm>
++#include <limits>
++
++#include <QVector>
++#include <KoChannelInfo.h>
++#include <KoColorSpace.h>
++#include <KoColorSpaceMaths.h>
++
++#include "KisNovaGpuHooks.h"
++#include "kis_paint_device.h"
++
++namespace {
++
++/**
++ * Krita Nova (patch 132, moved here in 133): big Gaussian blurs as three
++ * box blurs, the way
++ * PhotoCraft does them (Kovesi, "Fast almost-Gaussian filtering", 2010).
++ * Each box blur is a running sum, so the cost doesn't grow with the radius:
++ * a radius of 200 on a 5000 px image takes about a second instead of many.
++ * The result is within a fraction of a percent of the exact Gaussian.
++ * Small blurs (sigma 8 px or less) keep Krita's exact kernel.
++ */
++const qreal NOVA_BOX_SIGMA = 8.0;
++
++/// the odd widths of \p n boxes whose combination has deviation \p sigma
++QVector<int> novaBoxesForGauss(qreal sigma, int n = 3)
++{
++    const qreal wIdeal = std::sqrt(12.0 * sigma * sigma / n + 1.0);
++    int wl = int(std::floor(wIdeal));
++    if (wl % 2 == 0) wl--;
++    wl = qMax(1, wl);
++    const int wu = wl + 2;
++    const qreal mIdeal = (12.0 * sigma * sigma - n * wl * wl - 4.0 * n * wl - 3.0 * n) / (-4.0 * wl - 4.0);
++    const int m = qBound(0, qRound(mIdeal), n);
++
++    QVector<int> widths;
++    for (int i = 0; i < n; i++) {
++        widths << (i < m ? wl : wu);
++    }
++    return widths;
++}
++
++int novaReach(const QVector<int> &widths)
++{
++    int reach = 0;
++    for (int w : widths) reach += w / 2;
++    return reach;
++}
++
++/// one box blur of \p n pixels of \p c channels, \p r to each side; the
++/// pixels beyond the ends repeat the end ones
++void novaBoxPass(const float *src, float *dst, int n, int c, int r)
++{
++    if (r <= 0) {
++        std::copy(src, src + n * c, dst);
++        return;
++    }
++    const float scale = 1.0f / (2 * r + 1);
++    for (int ch = 0; ch < c; ch++) {
++        auto at = [&](int x) { return src[qBound(0, x, n - 1) * c + ch]; };
++        float acc = 0;
++        for (int i = -r; i <= r; i++) acc += at(i);
++        for (int x = 0; x < n; x++) {
++            dst[x * c + ch] = acc * scale;
++            acc += at(x + r + 1) - at(x - r);
++        }
++    }
++}
++
++void novaBoxPasses(float *line, float *tmp, int n, int c, const QVector<int> &widths)
++{
++    for (int w : widths) {
++        novaBoxPass(line, tmp, n, c, w / 2);
++        std::copy(tmp, tmp + n * c, line);
++    }
++}
++
++template <typename T>
++void novaBoxBlurImpl(KisPaintDeviceSP device, const QRect &rect,
++                     const QVector<int> &boxesX, const QVector<int> &boxesY)
++{
++    const KoColorSpace *cs = device->colorSpace();
++    const int c = int(cs->channelCount());
++    const int alphaPos = cs->alphaPos();
++    const float unit = float(KoColorSpaceMathsTraits<T>::unitValue);
++
++    const int rx = novaReach(boxesX);
++    const int ry = novaReach(boxesY);
++    const QRect in = rect.adjusted(-rx, -ry, rx, ry);
++    const int W = in.width();
++    const int H = in.height();
++    const int ow = rect.width();
++    const int oh = rect.height();
++
++    QVector<quint8> raw(W * H * int(cs->pixelSize()));
++    device->readBytes(raw.data(), in);
++    const T *src = reinterpret_cast<const T*>(raw.constData());
++
++    // horizontal, row by row; only the output columns are kept
++    QVector<float> cols(ow * H * c);
++    QVector<float> line(W * c);
++    QVector<float> tmp(qMax(W, H) * c);
++    for (int y = 0; y < H; y++) {
++        const T *row = src + size_t(y) * W * c;
++        for (int x = 0; x < W; x++) {
++            const float alpha = alphaPos >= 0 ? float(row[x * c + alphaPos]) / unit : 1.0f;
++            for (int ch = 0; ch < c; ch++) {
++                const float v = float(row[x * c + ch]);
++                // colors weighted by alpha
++                line[x * c + ch] = ch == alphaPos ? v : v * alpha;
++            }
++        }
++        novaBoxPasses(line.data(), tmp.data(), W, c, boxesX);
++        std::copy(line.constData() + rx * c, line.constData() + (rx + ow) * c,
++                  cols.data() + size_t(y) * ow * c);
++    }
++
++    // vertical, column by column
++    QVector<float> column(H * c);
++    for (int x = 0; x < ow; x++) {
++        for (int y = 0; y < H; y++) {
++            for (int ch = 0; ch < c; ch++) {
++                column[y * c + ch] = cols[(size_t(y) * ow + x) * c + ch];
++            }
++        }
++        novaBoxPasses(column.data(), tmp.data(), H, c, boxesY);
++        for (int y = 0; y < H; y++) {
++            for (int ch = 0; ch < c; ch++) {
++                cols[(size_t(y) * ow + x) * c + ch] = column[y * c + ch];
++            }
++        }
++    }
++
++    // back to the device's type, colors divided by alpha again
++    QVector<quint8> out(ow * oh * int(cs->pixelSize()));
++    T *dst = reinterpret_cast<T*>(out.data());
++    const bool integer = std::numeric_limits<T>::is_integer;
++    for (int y = 0; y < oh; y++) {
++        const float *row = cols.constData() + size_t(y + ry) * ow * c;
++        T *drow = dst + size_t(y) * ow * c;
++        for (int x = 0; x < ow; x++) {
++            const float a = alphaPos >= 0 ? row[x * c + alphaPos] : unit;
++            const float alpha = a / unit;
++            for (int ch = 0; ch < c; ch++) {
++                float v = row[x * c + ch];
++                if (ch != alphaPos) {
++                    v = alpha > 0.0f ? v / alpha : 0.0f;
++                }
++                if (integer) {
++                    drow[x * c + ch] = T(qBound(0.0f, std::round(v), unit));
++                } else {
++                    drow[x * c + ch] = T(v);
++                }
++            }
++        }
++    }
++    device->writeBytes(out.constData(), rect);
++}
++
++/// false: not done (small blur, locked channels, an unusual pixel type)
++bool novaBoxBlur(KisPaintDeviceSP device, const QRect &rect,
++                 qreal radiusX, qreal radiusY, const QBitArray &channelFlags)
++{
++    const qreal sigmaX = KisGaussianKernel::sigmaFromRadius(radiusX);
++    const qreal sigmaY = KisGaussianKernel::sigmaFromRadius(radiusY);
++    if (qMax(sigmaX, sigmaY) <= NOVA_BOX_SIGMA || rect.isEmpty()) return false;
++    if (!channelFlags.isEmpty() && channelFlags.count(true) != channelFlags.size()) return false;
++
++    const KoColorSpace *cs = device->colorSpace();
++    const QList<KoChannelInfo*> channels = cs->channels();
++    if (channels.isEmpty()) return false;
++    const KoChannelInfo::enumChannelValueType type = channels.first()->channelValueType();
++    Q_FOREACH (const KoChannelInfo *channel, channels) {
++        if (channel->channelValueType() != type) return false;
++    }
++
++    const QVector<int> boxesX = radiusX > 0 ? novaBoxesForGauss(sigmaX) : QVector<int>{1, 1, 1};
++    const QVector<int> boxesY = radiusY > 0 ? novaBoxesForGauss(sigmaY) : QVector<int>{1, 1, 1};
++
++    switch (type) {
++    case KoChannelInfo::UINT8:
++        novaBoxBlurImpl<quint8>(device, rect, boxesX, boxesY);
++        return true;
++    case KoChannelInfo::UINT16:
++        novaBoxBlurImpl<quint16>(device, rect, boxesX, boxesY);
++        return true;
++    case KoChannelInfo::FLOAT32:
++        novaBoxBlurImpl<float>(device, rect, boxesX, boxesY);
++        return true;
++    default:
++        return false;
++    }
++}
++
++} // namespace
++
++void KisGaussianKernel::novaApplyGaussianFast(KisPaintDeviceSP device,
++                                              const QRect &rect,
++                                              qreal xRadius, qreal yRadius,
++                                              const QBitArray &channelFlags,
++                                              KoUpdater *progressUpdater)
++{
++    if (KisNovaGpuHooks::tryGaussian(device, rect, xRadius, yRadius, channelFlags)) return;
++    if (novaBoxBlur(device, rect, xRadius, yRadius, channelFlags)) return;
++    applyGaussian(device, rect, xRadius, yRadius, channelFlags, progressUpdater);
++}
+diff --git a/plugins/filters/blur/kis_gaussian_blur_filter.cpp b/plugins/filters/blur/kis_gaussian_blur_filter.cpp
+--- a/plugins/filters/blur/kis_gaussian_blur_filter.cpp
++++ b/plugins/filters/blur/kis_gaussian_blur_filter.cpp
+@@ -28,197 +28,6 @@
+ 
+ #include <math.h>
+ 
+-#include <algorithm>
+-#include <limits>
+-
+-#include <QVector>
+-#include <KoChannelInfo.h>
+-#include <KoColorSpace.h>
+-#include <KoColorSpaceMaths.h>
+-
+-namespace {
+-
+-/**
+- * Krita Nova (patch 132): big Gaussian blurs as three box blurs, the way
+- * PhotoCraft does them (Kovesi, "Fast almost-Gaussian filtering", 2010).
+- * Each box blur is a running sum, so the cost doesn't grow with the radius:
+- * a radius of 200 on a 5000 px image takes about a second instead of many.
+- * The result is within a fraction of a percent of the exact Gaussian.
+- * Small blurs (sigma 8 px or less) keep Krita's exact kernel.
+- */
+-const qreal NOVA_BOX_SIGMA = 8.0;
+-
+-/// the odd widths of \p n boxes whose combination has deviation \p sigma
+-QVector<int> novaBoxesForGauss(qreal sigma, int n = 3)
+-{
+-    const qreal wIdeal = std::sqrt(12.0 * sigma * sigma / n + 1.0);
+-    int wl = int(std::floor(wIdeal));
+-    if (wl % 2 == 0) wl--;
+-    wl = qMax(1, wl);
+-    const int wu = wl + 2;
+-    const qreal mIdeal = (12.0 * sigma * sigma - n * wl * wl - 4.0 * n * wl - 3.0 * n) / (-4.0 * wl - 4.0);
+-    const int m = qBound(0, qRound(mIdeal), n);
+-
+-    QVector<int> widths;
+-    for (int i = 0; i < n; i++) {
+-        widths << (i < m ? wl : wu);
+-    }
+-    return widths;
+-}
+-
+-int novaReach(const QVector<int> &widths)
+-{
+-    int reach = 0;
+-    for (int w : widths) reach += w / 2;
+-    return reach;
+-}
+-
+-/// one box blur of \p n pixels of \p c channels, \p r to each side; the
+-/// pixels beyond the ends repeat the end ones
+-void novaBoxPass(const float *src, float *dst, int n, int c, int r)
+-{
+-    if (r <= 0) {
+-        std::copy(src, src + n * c, dst);
+-        return;
+-    }
+-    const float scale = 1.0f / (2 * r + 1);
+-    for (int ch = 0; ch < c; ch++) {
+-        auto at = [&](int x) { return src[qBound(0, x, n - 1) * c + ch]; };
+-        float acc = 0;
+-        for (int i = -r; i <= r; i++) acc += at(i);
+-        for (int x = 0; x < n; x++) {
+-            dst[x * c + ch] = acc * scale;
+-            acc += at(x + r + 1) - at(x - r);
+-        }
+-    }
+-}
+-
+-void novaBoxPasses(float *line, float *tmp, int n, int c, const QVector<int> &widths)
+-{
+-    for (int w : widths) {
+-        novaBoxPass(line, tmp, n, c, w / 2);
+-        std::copy(tmp, tmp + n * c, line);
+-    }
+-}
+-
+-template <typename T>
+-void novaBoxBlurImpl(KisPaintDeviceSP device, const QRect &rect,
+-                     const QVector<int> &boxesX, const QVector<int> &boxesY)
+-{
+-    const KoColorSpace *cs = device->colorSpace();
+-    const int c = int(cs->channelCount());
+-    const int alphaPos = cs->alphaPos();
+-    const float unit = float(KoColorSpaceMathsTraits<T>::unitValue);
+-
+-    const int rx = novaReach(boxesX);
+-    const int ry = novaReach(boxesY);
+-    const QRect in = rect.adjusted(-rx, -ry, rx, ry);
+-    const int W = in.width();
+-    const int H = in.height();
+-    const int ow = rect.width();
+-    const int oh = rect.height();
+-
+-    QVector<quint8> raw(W * H * int(cs->pixelSize()));
+-    device->readBytes(raw.data(), in);
+-    const T *src = reinterpret_cast<const T*>(raw.constData());
+-
+-    // horizontal, row by row; only the output columns are kept
+-    QVector<float> cols(ow * H * c);
+-    QVector<float> line(W * c);
+-    QVector<float> tmp(qMax(W, H) * c);
+-    for (int y = 0; y < H; y++) {
+-        const T *row = src + size_t(y) * W * c;
+-        for (int x = 0; x < W; x++) {
+-            const float alpha = alphaPos >= 0 ? float(row[x * c + alphaPos]) / unit : 1.0f;
+-            for (int ch = 0; ch < c; ch++) {
+-                const float v = float(row[x * c + ch]);
+-                // colors weighted by alpha
+-                line[x * c + ch] = ch == alphaPos ? v : v * alpha;
+-            }
+-        }
+-        novaBoxPasses(line.data(), tmp.data(), W, c, boxesX);
+-        std::copy(line.constData() + rx * c, line.constData() + (rx + ow) * c,
+-                  cols.data() + size_t(y) * ow * c);
+-    }
+-
+-    // vertical, column by column
+-    QVector<float> column(H * c);
+-    for (int x = 0; x < ow; x++) {
+-        for (int y = 0; y < H; y++) {
+-            for (int ch = 0; ch < c; ch++) {
+-                column[y * c + ch] = cols[(size_t(y) * ow + x) * c + ch];
+-            }
+-        }
+-        novaBoxPasses(column.data(), tmp.data(), H, c, boxesY);
+-        for (int y = 0; y < H; y++) {
+-            for (int ch = 0; ch < c; ch++) {
+-                cols[(size_t(y) * ow + x) * c + ch] = column[y * c + ch];
+-            }
+-        }
+-    }
+-
+-    // back to the device's type, colors divided by alpha again
+-    QVector<quint8> out(ow * oh * int(cs->pixelSize()));
+-    T *dst = reinterpret_cast<T*>(out.data());
+-    const bool integer = std::numeric_limits<T>::is_integer;
+-    for (int y = 0; y < oh; y++) {
+-        const float *row = cols.constData() + size_t(y + ry) * ow * c;
+-        T *drow = dst + size_t(y) * ow * c;
+-        for (int x = 0; x < ow; x++) {
+-            const float a = alphaPos >= 0 ? row[x * c + alphaPos] : unit;
+-            const float alpha = a / unit;
+-            for (int ch = 0; ch < c; ch++) {
+-                float v = row[x * c + ch];
+-                if (ch != alphaPos) {
+-                    v = alpha > 0.0f ? v / alpha : 0.0f;
+-                }
+-                if (integer) {
+-                    drow[x * c + ch] = T(qBound(0.0f, std::round(v), unit));
+-                } else {
+-                    drow[x * c + ch] = T(v);
+-                }
+-            }
+-        }
+-    }
+-    device->writeBytes(out.constData(), rect);
+-}
+-
+-/// false: not done (small blur, locked channels, an unusual pixel type)
+-bool novaBoxBlur(KisPaintDeviceSP device, const QRect &rect,
+-                 qreal radiusX, qreal radiusY, const QBitArray &channelFlags)
+-{
+-    const qreal sigmaX = KisGaussianKernel::sigmaFromRadius(radiusX);
+-    const qreal sigmaY = KisGaussianKernel::sigmaFromRadius(radiusY);
+-    if (qMax(sigmaX, sigmaY) <= NOVA_BOX_SIGMA || rect.isEmpty()) return false;
+-    if (!channelFlags.isEmpty() && channelFlags.count(true) != channelFlags.size()) return false;
+-
+-    const KoColorSpace *cs = device->colorSpace();
+-    const QList<KoChannelInfo*> channels = cs->channels();
+-    if (channels.isEmpty()) return false;
+-    const KoChannelInfo::enumChannelValueType type = channels.first()->channelValueType();
+-    Q_FOREACH (const KoChannelInfo *channel, channels) {
+-        if (channel->channelValueType() != type) return false;
+-    }
+-
+-    const QVector<int> boxesX = radiusX > 0 ? novaBoxesForGauss(sigmaX) : QVector<int>{1, 1, 1};
+-    const QVector<int> boxesY = radiusY > 0 ? novaBoxesForGauss(sigmaY) : QVector<int>{1, 1, 1};
+-
+-    switch (type) {
+-    case KoChannelInfo::UINT8:
+-        novaBoxBlurImpl<quint8>(device, rect, boxesX, boxesY);
+-        return true;
+-    case KoChannelInfo::UINT16:
+-        novaBoxBlurImpl<quint16>(device, rect, boxesX, boxesY);
+-        return true;
+-    case KoChannelInfo::FLOAT32:
+-        novaBoxBlurImpl<float>(device, rect, boxesX, boxesY);
+-        return true;
+-    default:
+-        return false;
+-    }
+-}
+-
+-} // namespace
+ 
+ 
+ KisGaussianBlurFilter::KisGaussianBlurFilter() : KisFilter(id(), FiltersCategoryBlurId, i18n("&Gaussian Blur..."))
+@@ -267,14 +76,11 @@
+         channelFlags = QBitArray(device->colorSpace()->channelCount(), true);
+     }
+ 
+-    // Krita Nova (patch 132): big blurs as three box blurs
+-    if (novaBoxBlur(device, rect, horizontalRadius, verticalRadius, config->channelFlags())) {
+-        return;
+-    }
+-
+-    KisGaussianKernel::applyGaussian(device, rect,
+-                                     horizontalRadius, verticalRadius,
+-                                     channelFlags, progressUpdater);
++    // Krita Nova (patches 132, 133): the GPU while previewing, three box
++    // blurs for big blurs, else the exact kernel
++    KisGaussianKernel::novaApplyGaussianFast(device, rect,
++                                             horizontalRadius, verticalRadius,
++                                             channelFlags, progressUpdater);
+ }
+ 
+ QRect KisGaussianBlurFilter::neededRect(const QRect & rect, const KisFilterConfigurationSP _config, int lod) const
+diff --git a/plugins/filters/blur/kis_blur_filter.cpp b/plugins/filters/blur/kis_blur_filter.cpp
+--- a/plugins/filters/blur/kis_blur_filter.cpp
++++ b/plugins/filters/blur/kis_blur_filter.cpp
+@@ -6,6 +6,7 @@
+  *  SPDX-License-Identifier: GPL-2.0-or-later
+  */
+ 
++#include <KisNovaGpuHooks.h>
+ #include "kis_blur_filter.h"
+ 
+ #include <KoCompositeOp.h>
+@@ -95,6 +96,9 @@
+ 
+     KisConvolutionKernelSP kernel = KisConvolutionKernel::fromMaskGenerator(kas, rotate * M_PI / 180.0);
+     delete kas;
++    // Krita Nova (patch 133): on the GPU while the dialog previews
++    if (KisNovaGpuHooks::tryConvolution(device, rect, kernel, channelFlags)) return;
++
+     KisConvolutionPainter painter(device);
+     painter.setChannelFlags(channelFlags);
+     painter.setProgress(progressUpdater);
+diff --git a/plugins/filters/blur/kis_motion_blur_filter.cpp b/plugins/filters/blur/kis_motion_blur_filter.cpp
+--- a/plugins/filters/blur/kis_motion_blur_filter.cpp
++++ b/plugins/filters/blur/kis_motion_blur_filter.cpp
+@@ -7,6 +7,7 @@
+  */
+ 
+ 
++#include <KisNovaGpuHooks.h>
+ #include "kis_motion_blur_filter.h"
+ #include "kis_wdg_motion_blur.h"
+ 
+@@ -129,12 +130,16 @@
+         }
+     }
+ 
++    KisConvolutionKernelSP kernel = KisConvolutionKernel::fromMatrix(motionBlurKernel, 0, motionBlurKernel.sum());
++
++    // Krita Nova (patch 133): on the GPU while the dialog previews
++    if (KisNovaGpuHooks::tryConvolution(device, rect, kernel, channelFlags)) return;
++
+     // apply convolution
+     KisConvolutionPainter painter(device);
+     painter.setChannelFlags(channelFlags);
+     painter.setProgress(progressUpdater);
+ 
+-    KisConvolutionKernelSP kernel = KisConvolutionKernel::fromMatrix(motionBlurKernel, 0, motionBlurKernel.sum());
+     painter.applyMatrix(kernel, device, srcTopLeft, srcTopLeft, rect.size(), BORDER_REPEAT);
+ }
+ 
+diff --git a/plugins/filters/blur/kis_lens_blur_filter.cpp b/plugins/filters/blur/kis_lens_blur_filter.cpp
+--- a/plugins/filters/blur/kis_lens_blur_filter.cpp
++++ b/plugins/filters/blur/kis_lens_blur_filter.cpp
+@@ -7,6 +7,7 @@
+  */
+ 
+ 
++#include <KisNovaGpuHooks.h>
+ #include "kis_lens_blur_filter.h"
+ #include "kis_wdg_lens_blur.h"
+ 
+@@ -158,12 +159,16 @@
+         }
+     }
+ 
++    KisConvolutionKernelSP kernel = KisConvolutionKernel::fromMatrix(irisKernel, 0, irisKernel.sum());
++
++    // Krita Nova (patch 133): on the GPU while the dialog previews
++    if (KisNovaGpuHooks::tryConvolution(device, rect, kernel, channelFlags)) return;
++
+     // apply convolution
+     KisConvolutionPainter painter(device);
+     painter.setChannelFlags(channelFlags);
+     painter.setProgress(progressUpdater);
+ 
+-    KisConvolutionKernelSP kernel = KisConvolutionKernel::fromMatrix(irisKernel, 0, irisKernel.sum());
+     painter.applyMatrix(kernel, device, srcTopLeft, srcTopLeft, rect.size(), BORDER_REPEAT);
+ }
+ 
+diff --git a/plugins/filters/unsharp/kis_unsharp_filter.cpp b/plugins/filters/unsharp/kis_unsharp_filter.cpp
+--- a/plugins/filters/unsharp/kis_unsharp_filter.cpp
++++ b/plugins/filters/unsharp/kis_unsharp_filter.cpp
+@@ -91,10 +91,11 @@
+     const uint lightnessOnly = (config->getProperty("lightnessOnly", value)) ? value.toBool() : true;
+ 
+     QBitArray channelFlags = config->channelFlags();
+-    KisGaussianKernel::applyGaussian(device, applyRect,
+-                                     halfSize, halfSize,
+-                                     channelFlags,
+-                                     convolutionUpdater);
++    // Krita Nova (patch 133): on the GPU while previewing, big blurs fast
++    KisGaussianKernel::novaApplyGaussianFast(device, applyRect,
++                                             halfSize, halfSize,
++                                             channelFlags,
++                                             convolutionUpdater);
+ 
+     qreal weights[2];
+     qreal factor = 128;
+diff --git a/libs/ui/opengl/KisNovaGpuFilter.h b/libs/ui/opengl/KisNovaGpuFilter.h
+--- a/libs/ui/opengl/KisNovaGpuFilter.h
++++ b/libs/ui/opengl/KisNovaGpuFilter.h
+@@ -45,6 +45,12 @@
+                            const KisFilterConfigurationSP config,
+                            const KoColorSpace *colorSpace);
+ 
++    /// Krita Nova (patch 133): the filter (Blur, Motion Blur, Lens Blur,
++    /// Unsharp Mask) uses the GPU from its own processImpl() through
++    /// KisNovaGpuHooks: run it inside a KisNovaGpuHooks::PreviewScope
++    /// instead of calling process()
++    static bool usesHooks(const KisFilterSP filter);
++
+     /// Filters \p rect of \p device in place. Not on the GUI thread.
+     /// False when the GPU could not do it: then nothing was written.
+     static bool process(KisPaintDeviceSP device,
+diff --git a/libs/ui/opengl/KisNovaGpuFilter.cpp b/libs/ui/opengl/KisNovaGpuFilter.cpp
+--- a/libs/ui/opengl/KisNovaGpuFilter.cpp
++++ b/libs/ui/opengl/KisNovaGpuFilter.cpp
+@@ -32,6 +32,8 @@
+ #include <kis_debug.h>
+ #include <kis_gaussian_kernel.h>
+ #include <kis_paint_device.h>
++#include <kis_convolution_kernel.h>
++#include <KisNovaGpuHooks.h>
+ 
+ #include "opengl/kis_opengl.h"
+ 
+@@ -57,7 +59,17 @@
+ 
+ namespace {
+ 
+-enum class Kind { None, Lut, Gaussian };
++/// Hooked (patch 133): the filter blurs or convolves through
++/// KisNovaGpuHooks inside its own processImpl()
++enum class Kind { None, Lut, Gaussian, Convolution, Hooked };
++
++bool isHookedFilter(const KisFilterSP filter)
++{
++    if (!filter) return false;
++    const QString id = filter->id();
++    return id == QLatin1String("blur") || id == QLatin1String("motion blur") ||
++           id == QLatin1String("lens blur") || id == QLatin1String("unsharp");
++}
+ 
+ const int LUT_SIZE = 65;
+ const int TILE = 1024; ///< output tile: short GPU jobs (no driver timeouts)
+@@ -77,6 +89,7 @@
+     if (!flags.isEmpty() && flags.count(true) != flags.size()) return Kind::None;
+ 
+     if (filter->id() == QLatin1String("gaussian blur")) return Kind::Gaussian;
++    if (isHookedFilter(filter)) return Kind::Hooked;
+     if (dynamic_cast<const KisColorTransformationFilter*>(filter.data())) return Kind::Lut;
+     return Kind::None;
+ }
+@@ -149,6 +162,37 @@
+     "    fragColor = acc / float(uFactor.x * uFactor.y);\n"
+     "}\n";
+ 
++// patch 133: any kernel (Blur, Motion Blur, Lens Blur), as Krita's
++// KisConvolutionPainter correlates it: anchor uCenter, border repeat
++const char *CONV_SHADER =
++    "uniform sampler2D uSrc;\n"
++    "uniform sampler2D uKernel;\n"
++    "uniform ivec2 uKSize;\n"
++    "uniform ivec2 uCenter;\n"
++    "uniform ivec2 uSrcOffset;\n"
++    "uniform ivec2 uSrcSize;\n"
++    "uniform int uPremultiply;\n"
++    "uniform int uFinal;\n"
++    "out vec4 fragColor;\n"
++    "void main() {\n"
++    "    ivec2 p = ivec2(gl_FragCoord.xy) + uSrcOffset - uCenter;\n"
++    "    vec4 acc = vec4(0.0);\n"
++    "    for (int j = 0; j < uKSize.y; j++) {\n"
++    "        for (int i = 0; i < uKSize.x; i++) {\n"
++    "            float w = texelFetch(uKernel, ivec2(i, j), 0).r;\n"
++    "            if (w == 0.0) continue;\n"
++    "            vec4 c = texelFetch(uSrc, clamp(p + ivec2(i, j), ivec2(0), uSrcSize - 1), 0);\n"
++    "            if (uPremultiply == 1) c = vec4(c.rgb * c.a, c.a);\n"
++    "            acc += c * w;\n"
++    "        }\n"
++    "    }\n"
++    "    if (uFinal == 1) {\n"
++    "        acc.rgb = acc.a > 0.0 ? acc.rgb / acc.a : vec3(0.0);\n"
++    "        acc = clamp(acc, 0.0, 1.0);\n"
++    "    }\n"
++    "    fragColor = acc;\n"
++    "}\n";
++
+ // ... and back to full size, bilinear
+ const char *UP_SHADER =
+     "uniform sampler2D uSrc;\n"
+@@ -184,6 +228,7 @@
+     QOpenGLShaderProgram *blurProgram = nullptr;
+     QOpenGLShaderProgram *downProgram = nullptr;
+     QOpenGLShaderProgram *upProgram = nullptr;
++    QOpenGLShaderProgram *convProgram = nullptr;
+ };
+ 
+ Engine *engine()
+@@ -231,7 +276,8 @@
+     e->blurProgram = makeProgram(BLUR_SHADER);
+     e->downProgram = makeProgram(DOWN_SHADER);
+     e->upProgram = makeProgram(UP_SHADER);
+-    if (!e->lutProgram || !e->blurProgram || !e->downProgram || !e->upProgram) return false;
++    e->convProgram = makeProgram(CONV_SHADER);
++    if (!e->lutProgram || !e->blurProgram || !e->downProgram || !e->upProgram || !e->convProgram) return false;
+ 
+     f->glGenVertexArrays(1, &e->vao);
+     f->glGetIntegerv(GL_MAX_TEXTURE_SIZE, &e->maxTextureSize);
+@@ -292,6 +338,13 @@
+     QVector<float> weightsY;
+     int factorX = 1;
+     int factorY = 1;
++    // convolution: the kernel (rows top down), at the size divided by
++    // factorX/Y, its anchor there
++    QVector<float> kernel;
++    int kernelW = 0;
++    int kernelH = 0;
++    int kernelCX = 0;
++    int kernelCY = 0;
+     // the result, B,G,R,A bytes
+     QVector<quint8> output;
+     // the GPU cannot do this one (too big, no float targets): not a failure
+@@ -339,8 +392,10 @@
+     if (!initGL(e)) return false;
+ 
+     QOpenGLExtraFunctions *f = e->context->extraFunctions();
++    const bool reduced = job.factorX > 1 || job.factorY > 1;
+     if (job.inW > e->maxTextureSize || job.inH > e->maxTextureSize ||
+-        (job.kind == Kind::Gaussian && !e->floatTargets)) {
++        (job.kind == Kind::Gaussian && !e->floatTargets) ||
++        (job.kind == Kind::Convolution && reduced && !e->floatTargets)) {
+         job.unsupported = true;
+         return false;
+     }
+@@ -533,6 +588,81 @@
+         }
+     }
+ 
++    if (ok && job.kind == Kind::Convolution) {
++        const GLuint kernelTex = makeTexture2D(f, GL_R32F, job.kernelW, job.kernelH, GL_RED, GL_FLOAT, job.kernel.constData());
++        textures << kernelTex;
++
++        auto convolve = [&](GLuint source, int srcW, int srcH, int offsetX, int offsetY,
++                            bool premultiply, bool final) {
++            f->glActiveTexture(GL_TEXTURE0);
++            f->glBindTexture(GL_TEXTURE_2D, source);
++            f->glActiveTexture(GL_TEXTURE1);
++            f->glBindTexture(GL_TEXTURE_2D, kernelTex);
++            e->convProgram->bind();
++            e->convProgram->setUniformValue("uSrc", 0);
++            e->convProgram->setUniformValue("uKernel", 1);
++            setIVec2(e->convProgram, "uKSize", job.kernelW, job.kernelH);
++            setIVec2(e->convProgram, "uCenter", job.kernelCX, job.kernelCY);
++            setIVec2(e->convProgram, "uSrcOffset", offsetX, offsetY);
++            setIVec2(e->convProgram, "uSrcSize", srcW, srcH);
++            e->convProgram->setUniformValue("uPremultiply", premultiply ? 1 : 0);
++            e->convProgram->setUniformValue("uFinal", final ? 1 : 0);
++            f->glDrawArrays(GL_TRIANGLES, 0, 3);
++            e->convProgram->release();
++            f->glActiveTexture(GL_TEXTURE1);
++            f->glBindTexture(GL_TEXTURE_2D, 0);
++            f->glActiveTexture(GL_TEXTURE0);
++        };
++
++        if (!reduced) {
++            f->glBindFramebuffer(GL_FRAMEBUFFER, resultFbo);
++            f->glViewport(0, 0, job.outW, job.outH);
++            convolve(src, job.inW, job.inH, job.marginX, job.marginY, true, true);
++        } else {
++            // a big kernel: down, convolved small, back up (like big blurs)
++            const int smallW = (job.inW + job.factorX - 1) / job.factorX;
++            const int smallH = (job.inH + job.factorY - 1) / job.factorY;
++            const GLuint smallA = makeTexture2D(f, GL_RGBA16F, smallW, smallH, GL_RGBA, GL_FLOAT, nullptr);
++            const GLuint smallB = makeTexture2D(f, GL_RGBA16F, smallW, smallH, GL_RGBA, GL_FLOAT, nullptr);
++            textures << smallA << smallB;
++            const GLuint fboA = makeTarget(f, smallA);
++            const GLuint fboB = makeTarget(f, smallB);
++            framebuffers << fboA << fboB;
++
++            if (!fboA || !fboB) {
++                ok = false;
++            } else {
++                f->glBindFramebuffer(GL_FRAMEBUFFER, fboA);
++                f->glViewport(0, 0, smallW, smallH);
++                f->glActiveTexture(GL_TEXTURE0);
++                f->glBindTexture(GL_TEXTURE_2D, src);
++                e->downProgram->bind();
++                e->downProgram->setUniformValue("uSrc", 0);
++                setIVec2(e->downProgram, "uFactor", job.factorX, job.factorY);
++                setIVec2(e->downProgram, "uSrcSize", job.inW, job.inH);
++                f->glDrawArrays(GL_TRIANGLES, 0, 3);
++                e->downProgram->release();
++
++                f->glBindFramebuffer(GL_FRAMEBUFFER, fboB);
++                convolve(smallA, smallW, smallH, 0, 0, false, false);
++
++                f->glBindTexture(GL_TEXTURE_2D, smallB);
++                f->glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
++                f->glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
++                f->glBindFramebuffer(GL_FRAMEBUFFER, resultFbo);
++                f->glViewport(0, 0, job.outW, job.outH);
++                e->upProgram->bind();
++                e->upProgram->setUniformValue("uSrc", 0);
++                e->upProgram->setUniformValue("uOffset", GLfloat(job.marginX), GLfloat(job.marginY));
++                e->upProgram->setUniformValue("uScale",
++                                              GLfloat(1.0 / (job.factorX * smallW)),
++                                              GLfloat(1.0 / (job.factorY * smallH)));
++                f->glDrawArrays(GL_TRIANGLES, 0, 3);
++                e->upProgram->release();
++            }
++        }
++    }
++
+     if (ok) {
+         job.output.resize(job.outW * job.outH * 4);
+         f->glBindFramebuffer(GL_FRAMEBUFFER, resultFbo);
+@@ -665,6 +795,148 @@
+ 
+ } // namespace
+ 
++namespace {
++
++/// filters \p rect in tiles, all of them on the GPU first: nothing is
++/// written to the device unless every tile worked
++bool runTiles(Engine *e, KisPaintDeviceSP device, const QRect &rect, const Job &prototype)
++{
++    struct Tile { QRect rect; QVector<quint8> pixels; };
++    QVector<Tile> tiles;
++
++    for (int y = rect.top(); y <= rect.bottom(); y += TILE) {
++        for (int x = rect.left(); x <= rect.right(); x += TILE) {
++            const QRect out = QRect(x, y, TILE, TILE) & rect;
++            const QRect in = out.adjusted(-prototype.marginX, -prototype.marginY,
++                                          prototype.marginX, prototype.marginY);
++
++            Job job = prototype;
++            job.inW = in.width();
++            job.inH = in.height();
++            job.outW = out.width();
++            job.outH = out.height();
++            job.input.resize(in.width() * in.height() * 4);
++            device->readBytes(job.input.data(), in);
++
++            if (!runOnGlThread(e, job)) {
++                if (!job.unsupported) {
++                    warnOpenGL << "Krita Nova GPU filter: failed, the CPU filters from now on";
++                    e->failed = 1;
++                }
++                return false;
++            }
++            tiles.append({out, job.output});
++        }
++    }
++
++    for (const Tile &tile : tiles) {
++        device->writeBytes(tile.pixels.constData(), tile.rect);
++    }
++    return true;
++}
++
++bool usableFor(KisPaintDeviceSP device)
++{
++    Engine *e = engine();
++    {
++        QMutexLocker l(&e->initMutex);
++        if (!e->prepared) return false;
++    }
++    if (e->failed || !device) return false;
++    const KoColorSpace *cs = device->colorSpace();
++    return cs->colorModelId() == RGBAColorModelID &&
++           cs->colorDepthId() == Integer8BitsColorDepthID;
++}
++
++// patch 133: the blurs of filters in plugins (Unsharp Mask...) while
++// the dialog previews, through KisNovaGpuHooks
++bool gaussianHook(KisPaintDeviceSP device, const QRect &rect, qreal radiusX, qreal radiusY)
++{
++    if (rect.isEmpty()) return true;
++    if (!usableFor(device)) return false;
++
++    Job prototype;
++    prototype.kind = Kind::Gaussian;
++    prototype.weightsX = gaussianWeights(radiusX, &prototype.factorX);
++    prototype.weightsY = gaussianWeights(radiusY, &prototype.factorY);
++    prototype.marginX = KisGaussianKernel::kernelSizeFromRadius(radiusX) / 2;
++    prototype.marginY = KisGaussianKernel::kernelSizeFromRadius(radiusY) / 2;
++    return runTiles(engine(), device, rect, prototype);
++}
++
++const int MAX_DIRECT_KERNEL = 33; ///< bigger kernels run at a reduced size
++
++/// the kernel's anchor after padding \p center to the middle of a block of
++/// \p factor (odd)
++int padFor(int center, int factor)
++{
++    return ((factor / 2 - center) % factor + factor) % factor;
++}
++
++bool convolutionHook(KisPaintDeviceSP device, const QRect &rect, KisConvolutionKernelSP kernel)
++{
++    if (rect.isEmpty()) return true;
++    if (!usableFor(device) || !kernel || kernel->offset() != 0.0 || kernel->factor() == 0.0) return false;
++
++    const int w = int(kernel->width());
++    const int h = int(kernel->height());
++    if (w <= 0 || h <= 0) return false;
++    const int cx = (w - 1) / 2;
++    const int cy = (h - 1) / 2;
++    const KisConvolutionKernel *constKernel = kernel.data();
++    const auto *data = constKernel->data();
++    const qreal norm = 1.0 / kernel->factor();
++
++    Job prototype;
++    prototype.kind = Kind::Convolution;
++    // the margins the full-size kernel reaches
++    prototype.marginX = qMax(cx, w - 1 - cx);
++    prototype.marginY = qMax(cy, h - 1 - cy);
++
++    if (w <= MAX_DIRECT_KERNEL && h <= MAX_DIRECT_KERNEL) {
++        prototype.kernelW = w;
++        prototype.kernelH = h;
++        prototype.kernelCX = cx;
++        prototype.kernelCY = cy;
++        prototype.kernel.resize(w * h);
++        for (int j = 0; j < h; j++) {
++            for (int i = 0; i < w; i++) {
++                prototype.kernel[j * w + i] = float((*data)(j, i) * norm);
++            }
++        }
++    } else {
++        // blocks of an odd size, the anchor in the middle of one: the
++        // reduced result is not shifted
++        int factor = (qMax(w, h) + MAX_DIRECT_KERNEL - 1) / MAX_DIRECT_KERNEL;
++        if (factor % 2 == 0) factor++;
++        const int padX = padFor(cx, factor);
++        const int padY = padFor(cy, factor);
++        const int sw = (w + padX + factor - 1) / factor;
++        const int sh = (h + padY + factor - 1) / factor;
++
++        prototype.factorX = factor;
++        prototype.factorY = factor;
++        prototype.kernelW = sw;
++        prototype.kernelH = sh;
++        prototype.kernelCX = (cx + padX) / factor;
++        prototype.kernelCY = (cy + padY) / factor;
++        prototype.kernel.fill(0.0f, sw * sh);
++        for (int j = 0; j < h; j++) {
++            for (int i = 0; i < w; i++) {
++                const int bi = (i + padX) / factor;
++                const int bj = (j + padY) / factor;
++                prototype.kernel[bj * sw + bi] += float((*data)(j, i) * norm);
++            }
++        }
++        // the reduced image is read at block centers: a margin of one more block
++        prototype.marginX += factor;
++        prototype.marginY += factor;
++    }
++    return runTiles(engine(), device, rect, prototype);
++}
++
++} // namespace
++
+ void KisNovaGpuFilter::prepare()
+ {
+     Engine *e = engine();
+@@ -698,6 +970,9 @@
+ 
+     e->threadObject = new QObject();
+ 
++    KisNovaGpuHooks::setGaussianFunction(&gaussianHook);
++    KisNovaGpuHooks::setConvolutionFunction(&convolutionHook);
++
+     // Krita Nova (patch 131): with ANGLE (Windows) OpenGL must not be used
+     // from a second thread: the canvas froze. The work runs on the GUI
+     // thread there; the filter stroke waits for it with a timeout.
+@@ -734,6 +1009,11 @@
+     return kindOf(filter, config, colorSpace) != Kind::None;
+ }
+ 
++bool KisNovaGpuFilter::usesHooks(const KisFilterSP filter)
++{
++    return isHookedFilter(filter);
++}
++
+ bool KisNovaGpuFilter::process(KisPaintDeviceSP device,
+                                const QRect &rect,
+                                const KisFilterSP filter,
+@@ -771,47 +1051,16 @@
+         return false;
+     }
+ 
+-    // filter in tiles, all of them on the GPU first: nothing is written
+-    // to the device unless every tile worked
+-    struct Tile { QRect rect; QVector<quint8> pixels; };
+-    QVector<Tile> tiles;
+-
+-    for (int y = rect.top(); y <= rect.bottom(); y += TILE) {
+-        for (int x = rect.left(); x <= rect.right(); x += TILE) {
+-            const QRect out = QRect(x, y, TILE, TILE) & rect;
+-            const QRect in = out.adjusted(-marginX, -marginY, marginX, marginY);
+-
+-            Job job;
+-            job.kind = kind;
+-            job.inW = in.width();
+-            job.inH = in.height();
+-            job.marginX = marginX;
+-            job.marginY = marginY;
+-            job.outW = out.width();
+-            job.outH = out.height();
+-            job.input.resize(in.width() * in.height() * 4);
+-            device->readBytes(job.input.data(), in);
+-            job.lut = lut;
+-            job.weightsX = weightsX;
+-            job.weightsY = weightsY;
+-            job.factorX = factorX;
+-            job.factorY = factorY;
+-
+-            if (!runOnGlThread(e, job)) {
+-                if (!job.unsupported) {
+-                    warnOpenGL << "Krita Nova GPU filter: failed, the CPU filters from now on";
+-                    e->failed = 1;
+-                }
+-                return false;
+-            }
+-            tiles.append({out, job.output});
+-        }
+-    }
+-
+-    for (const Tile &tile : tiles) {
+-        device->writeBytes(tile.pixels.constData(), tile.rect);
+-    }
+-    return true;
++    Job prototype;
++    prototype.kind = kind;
++    prototype.marginX = marginX;
++    prototype.marginY = marginY;
++    prototype.lut = lut;
++    prototype.weightsX = weightsX;
++    prototype.weightsY = weightsY;
++    prototype.factorX = factorX;
++    prototype.factorY = factorY;
++    return runTiles(e, device, rect, prototype);
+ }
+ 
+ // ---------------------------------------------------------------------------
+diff --git a/libs/ui/tool/strokes/kis_filter_stroke_strategy.cpp b/libs/ui/tool/strokes/kis_filter_stroke_strategy.cpp
+--- a/libs/ui/tool/strokes/kis_filter_stroke_strategy.cpp
++++ b/libs/ui/tool/strokes/kis_filter_stroke_strategy.cpp
+@@ -22,6 +22,7 @@
+ #include "KisAnimAutoKey.h"
+ #include <commands_new/KisDisableDirtyRequestsCommand.h>
+ #include "opengl/KisNovaGpuFilter.h"
++#include <KisNovaGpuHooks.h>
+ 
+ 
+ struct KisFilterStrokeStrategy::Private {
+@@ -280,7 +281,11 @@
+ 
+             QVector<KisRunnableStrokeJobData*> processJobs;
+ 
+-            auto addCpuJobs = [shared, progress](QVector<KisRunnableStrokeJobData*> &cpuJobs) {
++            // Krita Nova (patch 133): these filters use the GPU from inside
++            // their processImpl() while previewing
++            const bool novaHooked = m_d->novaAllowGpu && KisNovaGpuFilter::usesHooks(shared->filter());
++
++            auto addCpuJobs = [shared, progress, novaHooked](QVector<KisRunnableStrokeJobData*> &cpuJobs) {
+                 if (shared->filter()->supportsThreading()) {
+                     // Split stroke into patches...
+                     QSize size = KritaUtils::optimalPatchSize();
+@@ -288,7 +293,9 @@
+ 
+                     Q_FOREACH (const QRect &patch, patches) {
+                         if (!patch.isEmpty()) {
+-                            KritaUtils::addJobConcurrent(cpuJobs, [patch, shared, progress](){
++                            KritaUtils::addJobConcurrent(cpuJobs, [patch, shared, progress, novaHooked](){
++                                QScopedPointer<KisNovaGpuHooks::PreviewScope> gpu(
++                                    novaHooked ? new KisNovaGpuHooks::PreviewScope() : nullptr);
+                                 shared->filter()->processImpl(shared->filterDevice, patch,
+                                                               shared->filterConfig().data(),
+                                                               progress->updater());
+@@ -297,7 +304,9 @@
+                     }
+                 } else {
+                     if (!shared->processRect.isEmpty()) {
+-                        KritaUtils::addJobSequential(cpuJobs, [shared, progress](){
++                        KritaUtils::addJobSequential(cpuJobs, [shared, progress, novaHooked](){
++                            QScopedPointer<KisNovaGpuHooks::PreviewScope> gpu(
++                                novaHooked ? new KisNovaGpuHooks::PreviewScope() : nullptr);
+                             shared->filter()->processImpl(shared->filterDevice, shared->processRect,
+                                                           shared->filterConfig().data(),
+                                                           progress->updater());
+@@ -308,7 +317,7 @@
+ 
+             // Krita Nova (patch 130): the dialog's preview on the GPU; when
+             // the GPU cannot, the CPU filters as usual
+-            if (m_d->novaAllowGpu && !shared->processRect.isEmpty() &&
++            if (m_d->novaAllowGpu && !novaHooked && !shared->processRect.isEmpty() &&
+                 KisNovaGpuFilter::canProcess(shared->filter(), shared->filterConfig(),
+                                              shared->filterDevice->colorSpace())) {
+                 KritaUtils::addJobSequential(processJobs, [this, shared, addCpuJobs](){
+diff --git a/libs/image/KisNovaGpuHooks.h b/libs/image/KisNovaGpuHooks.h
+new file mode 100644
+--- /dev/null
++++ b/libs/image/KisNovaGpuHooks.h
+@@ -0,0 +1,59 @@
++/*
++ *  SPDX-FileCopyrightText: 2026 Krita Nova contributors
++ *
++ *  SPDX-License-Identifier: GPL-2.0-or-later
++ */
++#ifndef KISNOVAGPUHOOKS_H
++#define KISNOVAGPUHOOKS_H
++
++#include "kritaimage_export.h"
++
++#include <QBitArray>
++#include <QRect>
++
++#include "kis_types.h"
++
++/**
++ * Krita Nova (patch 133): lets filters in plugins blur or convolve on the
++ * GPU while the filter dialog previews, without knowing about OpenGL.
++ *
++ * The UI library registers the GPU functions (KisNovaGpuFilter). The filter
++ * stroke opens a PreviewScope around a preview's processImpl() on its
++ * thread; inside it, tryGaussian() and tryConvolution() run on the GPU when
++ * they can. Outside a scope, and when the GPU cannot, they return false and
++ * the filter computes on the CPU as before.
++ */
++namespace KisNovaGpuHooks
++{
++    using GaussianFunction = bool (*)(KisPaintDeviceSP device, const QRect &rect,
++                                      qreal radiusX, qreal radiusY);
++    using ConvolutionFunction = bool (*)(KisPaintDeviceSP device, const QRect &rect,
++                                         KisConvolutionKernelSP kernel);
++
++    KRITAIMAGE_EXPORT void setGaussianFunction(GaussianFunction function);
++    KRITAIMAGE_EXPORT void setConvolutionFunction(ConvolutionFunction function);
++
++    /// blurs \p rect of \p device in place on the GPU; false: not done
++    KRITAIMAGE_EXPORT bool tryGaussian(KisPaintDeviceSP device, const QRect &rect,
++                                       qreal radiusX, qreal radiusY,
++                                       const QBitArray &channelFlags);
++
++    /// convolves \p rect of \p device with \p kernel on the GPU (the kernel's
++    /// anchor is ((w - 1) / 2, (h - 1) / 2), like KisConvolutionPainter's,
++    /// with border repeat); false: not done
++    KRITAIMAGE_EXPORT bool tryConvolution(KisPaintDeviceSP device, const QRect &rect,
++                                          KisConvolutionKernelSP kernel,
++                                          const QBitArray &channelFlags);
++
++    /// GPU work is allowed on this thread while it lives
++    class KRITAIMAGE_EXPORT PreviewScope
++    {
++    public:
++        PreviewScope();
++        ~PreviewScope();
++    private:
++        bool m_previous;
++    };
++}
++
++#endif // KISNOVAGPUHOOKS_H
+diff --git a/libs/image/KisNovaGpuHooks.cpp b/libs/image/KisNovaGpuHooks.cpp
+new file mode 100644
+--- /dev/null
++++ b/libs/image/KisNovaGpuHooks.cpp
+@@ -0,0 +1,63 @@
++/*
++ *  SPDX-FileCopyrightText: 2026 Krita Nova contributors
++ *
++ *  SPDX-License-Identifier: GPL-2.0-or-later
++ */
++#include "KisNovaGpuHooks.h"
++
++#include <atomic>
++
++namespace {
++std::atomic<KisNovaGpuHooks::GaussianFunction> s_gaussian {nullptr};
++std::atomic<KisNovaGpuHooks::ConvolutionFunction> s_convolution {nullptr};
++thread_local bool s_previewAllowed = false;
++
++bool allChannels(const QBitArray &flags)
++{
++    return flags.isEmpty() || flags.count(true) == flags.size();
++}
++}
++
++namespace KisNovaGpuHooks
++{
++
++void setGaussianFunction(GaussianFunction function)
++{
++    s_gaussian = function;
++}
++
++void setConvolutionFunction(ConvolutionFunction function)
++{
++    s_convolution = function;
++}
++
++bool tryGaussian(KisPaintDeviceSP device, const QRect &rect,
++                 qreal radiusX, qreal radiusY,
++                 const QBitArray &channelFlags)
++{
++    GaussianFunction function = s_gaussian;
++    if (!s_previewAllowed || !function || !allChannels(channelFlags)) return false;
++    return function(device, rect, radiusX, radiusY);
++}
++
++bool tryConvolution(KisPaintDeviceSP device, const QRect &rect,
++                    KisConvolutionKernelSP kernel,
++                    const QBitArray &channelFlags)
++{
++    ConvolutionFunction function = s_convolution;
++    if (!s_previewAllowed || !function || !kernel || !allChannels(channelFlags)) return false;
++    return function(device, rect, kernel);
++}
++
++PreviewScope::PreviewScope()
++    : m_previous(s_previewAllowed)
++{
++    s_previewAllowed = true;
++}
++
++PreviewScope::~PreviewScope()
++{
++    s_previewAllowed = m_previous;
++}
++
++}
