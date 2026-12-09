@@ -1,0 +1,512 @@
+Krita Nova 135 - Dockers in several full-height columns (like Photoshop, PhotoCraft)
+
+Qt puts a dragged docker beside another one only as high as that one, in
+a thin zone, and cannot make a second full-height column out of a single
+column of dockers. KisNovaDockColumns (installed by KisMainWindow):
+
+- while a docker is dragged (a floating docker of the window moves with
+  the button held; a resize by an edge is not a drag), a highlight bar
+  shows at the edges of the columns of the left and right dock areas, the
+  outer edges and between columns, within 24 px (32 px on Android);
+- dropped there, the docker becomes a new full-height column at that
+  place: the area is taken apart and built again from what is on screen
+  (columns, the dockers stacked in each, side by side and in tabs, the
+  tab shown) with the new column in it, and the widths and heights they
+  had are given back;
+- elsewhere Qt docks as before (tabs, stacking, beside a docker).
+
+The idea of edge zones that make columns comes from PhotoCraft's dock
+(craft-libs behavior/dock/zones.rs); the code is Krita's own (Qt).
+
+diff --git a/libs/ui/CMakeLists.txt b/libs/ui/CMakeLists.txt
+--- a/libs/ui/CMakeLists.txt
++++ b/libs/ui/CMakeLists.txt
+@@ -454,6 +454,7 @@
+     KisImportUserFeedbackInterface.cpp
+     kis_async_action_feedback.cpp
+     KisMainWindow.cpp
++    KisNovaDockColumns.cpp
+     KisOpenPane.cpp
+     KisPart.cpp
+     KisNovaFileAutoSaver.cpp
+diff --git a/libs/ui/KisMainWindow.cpp b/libs/ui/KisMainWindow.cpp
+--- a/libs/ui/KisMainWindow.cpp
++++ b/libs/ui/KisMainWindow.cpp
+@@ -141,6 +141,7 @@
+ #include "dialogs/kis_dlg_preferences.h"
+ #include "kis_action_manager.h"
+ #include "KisApplication.h"
++#include "KisNovaDockColumns.h"
+ #include "kis_canvas2.h"
+ #include "kis_popup_palette.h"
+ #include "nova/KisNovaComposer.h"
+@@ -2573,6 +2574,8 @@
+     setStandardToolBarMenuEnabled(true);
+     setTabPosition(Qt::AllDockWidgetAreas, QTabWidget::North);
+     setDockNestingEnabled(true);
++    // Krita Nova (patch 135): dockers in several full-height columns
++    new KisNovaDockColumns(this);
+ #ifdef Q_OS_ANDROID
+     // On Android, the animations for docks and menus are not only slow, but
+     // also can cause crashes in some circumstances. Turning them off feels
+diff --git a/libs/ui/KisNovaDockColumns.h b/libs/ui/KisNovaDockColumns.h
+new file mode 100644
+--- /dev/null
++++ b/libs/ui/KisNovaDockColumns.h
+@@ -0,0 +1,58 @@
++/*
++ *  SPDX-FileCopyrightText: 2026 Krita Nova contributors
++ *
++ *  SPDX-License-Identifier: GPL-2.0-or-later
++ */
++#ifndef KISNOVADOCKCOLUMNS_H
++#define KISNOVADOCKCOLUMNS_H
++
++#include <QObject>
++#include <QPoint>
++#include <QPointer>
++#include <QRect>
++
++class QDockWidget;
++class QMainWindow;
++class QWidget;
++
++/**
++ * Krita Nova (patch 135): dockers in several full-height columns, as in
++ * Photoshop and PhotoCraft.
++ *
++ * Qt only puts a dragged docker beside another one (as high as that one),
++ * in a thin zone, and never makes a second full-height column out of a
++ * single column. While a docker is dragged, this shows a bar at the edges
++ * of the columns of the left and right dock areas; dropped there, the
++ * docker becomes a new full-height column at that place. The area is built
++ * again from what is on screen (columns, the dockers stacked in each, side
++ * by side and in tabs, and their sizes) with the new column in it.
++ */
++class KisNovaDockColumns : public QObject
++{
++public:
++    explicit KisNovaDockColumns(QMainWindow *window);
++    ~KisNovaDockColumns() override;
++
++protected:
++    bool eventFilter(QObject *watched, QEvent *event) override;
++
++private:
++    struct Drop {
++        int area = 0; ///< Qt::DockWidgetArea, 0: none
++        int index = -1; ///< the new column's index in the area
++        QRect bar; ///< where to show it, in the window
++    };
++
++    Drop dropAt(const QPoint &globalPos, QDockWidget *dragged) const;
++    void updateBar(const Drop &drop);
++    void endDrag();
++    void insertColumn(QDockWidget *dragged, int area, int index);
++
++    QPointer<QMainWindow> m_window;
++    QPointer<QDockWidget> m_dragged;
++    QPointer<QWidget> m_bar;
++    Drop m_drop;
++    QPoint m_lastPos;
++};
++
++#endif // KISNOVADOCKCOLUMNS_H
+diff --git a/libs/ui/KisNovaDockColumns.cpp b/libs/ui/KisNovaDockColumns.cpp
+new file mode 100644
+--- /dev/null
++++ b/libs/ui/KisNovaDockColumns.cpp
+@@ -0,0 +1,393 @@
++/*
++ *  SPDX-FileCopyrightText: 2026 Krita Nova contributors
++ *
++ *  SPDX-License-Identifier: GPL-2.0-or-later
++ */
++#include "KisNovaDockColumns.h"
++
++#include <QAction>
++#include <QApplication>
++#include <QDockWidget>
++#include <QGuiApplication>
++#include <QMainWindow>
++#include <QMouseEvent>
++#include <QSet>
++#include <QTimer>
++#include <QVector>
++
++#include <algorithm>
++
++namespace {
++
++/// how far from a column edge the bar appears, in logical pixels
++#ifdef Q_OS_ANDROID
++const int BAND = 32;
++#else
++const int BAND = 24;
++#endif
++const int BAR_WIDTH = 6;
++
++struct Group {
++    QList<QDockWidget*> docks; ///< tabs (or one docker)
++    QDockWidget *current = nullptr; ///< the tab shown
++    QRect rect; ///< in the window
++};
++
++struct Row {
++    QList<Group> groups; ///< side by side, left to right
++    QRect rect;
++};
++
++struct Column {
++    QList<Row> rows; ///< top to bottom
++    QRect rect;
++};
++
++bool isOpenIn(QMainWindow *window, QDockWidget *dock, Qt::DockWidgetArea area)
++{
++    return dock && !dock->isFloating() && dock->parentWidget() == window &&
++           window->dockWidgetArea(dock) == area &&
++           dock->toggleViewAction() && dock->toggleViewAction()->isChecked();
++}
++
++int overlap(int a0, int a1, int b0, int b1)
++{
++    return qMin(a1, b1) - qMax(a0, b0);
++}
++
++/// the area's dockers as on screen: columns of rows of groups of tabs
++QList<Column> columnsOf(QMainWindow *window, Qt::DockWidgetArea area, QDockWidget *skip)
++{
++    QList<QDockWidget*> open;
++    Q_FOREACH (QDockWidget *dock, window->findChildren<QDockWidget*>(QString(), Qt::FindDirectChildrenOnly)) {
++        if (dock != skip && isOpenIn(window, dock, area)) open << dock;
++    }
++
++    QList<Group> groups;
++    QSet<QDockWidget*> seen;
++    Q_FOREACH (QDockWidget *dock, open) {
++        if (seen.contains(dock)) continue;
++        Group group;
++        group.docks << dock;
++        Q_FOREACH (QDockWidget *tab, window->tabifiedDockWidgets(dock)) {
++            if (open.contains(tab) && !group.docks.contains(tab)) group.docks << tab;
++        }
++        Q_FOREACH (QDockWidget *member, group.docks) {
++            seen.insert(member);
++            if (member->isVisible()) group.current = member;
++        }
++        if (!group.current) group.current = dock;
++        group.rect = group.current->geometry();
++        groups << group;
++    }
++
++    std::sort(groups.begin(), groups.end(), [](const Group &a, const Group &b) {
++        return a.rect.left() < b.rect.left();
++    });
++
++    // columns: groups whose widths overlap by half
++    QList<Column> columns;
++    Q_FOREACH (const Group &group, groups) {
++        Column *joined = nullptr;
++        for (Column &column : columns) {
++            const int shared = overlap(group.rect.left(), group.rect.right(),
++                                       column.rect.left(), column.rect.right());
++            if (shared * 2 >= qMin(group.rect.width(), column.rect.width())) {
++                joined = &column;
++                break;
++            }
++        }
++        if (!joined) {
++            columns << Column();
++            joined = &columns.last();
++            joined->rect = group.rect;
++        }
++        joined->rect |= group.rect;
++        Row row;
++        row.groups << group;
++        row.rect = group.rect;
++        joined->rows << row;
++    }
++
++    // rows: groups whose heights overlap by half, in each column
++    for (Column &column : columns) {
++        QList<Row> single = column.rows;
++        std::sort(single.begin(), single.end(), [](const Row &a, const Row &b) {
++            return a.rect.top() < b.rect.top();
++        });
++        QList<Row> rows;
++        Q_FOREACH (const Row &candidate, single) {
++            Row *joined = nullptr;
++            for (Row &row : rows) {
++                const int shared = overlap(candidate.rect.top(), candidate.rect.bottom(),
++                                           row.rect.top(), row.rect.bottom());
++                if (shared * 2 >= qMin(candidate.rect.height(), row.rect.height())) {
++                    joined = &row;
++                    break;
++                }
++            }
++            if (joined) {
++                joined->groups << candidate.groups;
++                joined->rect |= candidate.rect;
++            } else {
++                rows << candidate;
++            }
++        }
++        for (Row &row : rows) {
++            std::sort(row.groups.begin(), row.groups.end(), [](const Group &a, const Group &b) {
++                return a.rect.left() < b.rect.left();
++            });
++        }
++        column.rows = rows;
++    }
++
++    std::sort(columns.begin(), columns.end(), [](const Column &a, const Column &b) {
++        return a.rect.left() < b.rect.left();
++    });
++    return columns;
++}
++
++QDockWidget *dockOf(QObject *object)
++{
++    for (QObject *o = object; o; o = o->parent()) {
++        if (QDockWidget *dock = qobject_cast<QDockWidget*>(o)) return dock;
++    }
++    return nullptr;
++}
++
++} // namespace
++
++KisNovaDockColumns::KisNovaDockColumns(QMainWindow *window)
++    : QObject(window)
++    , m_window(window)
++{
++    qApp->installEventFilter(this);
++}
++
++KisNovaDockColumns::~KisNovaDockColumns()
++{
++    if (qApp) qApp->removeEventFilter(this);
++}
++
++bool KisNovaDockColumns::eventFilter(QObject *watched, QEvent *event)
++{
++    if (!m_window) return false;
++
++    switch (event->type()) {
++    case QEvent::Move: {
++        // a floating docker of this window moved while the button is held:
++        // it is being dragged
++        QDockWidget *dock = qobject_cast<QDockWidget*>(watched);
++        if (dock && dock->isFloating() && dock->parentWidget() == m_window &&
++            (QGuiApplication::mouseButtons() & Qt::LeftButton)) {
++            m_dragged = dock;
++        }
++        break;
++    }
++    case QEvent::Resize:
++        // a floating docker resized by an edge also moves: not a drag
++        if (watched == m_dragged) {
++            m_dragged.clear();
++            updateBar(Drop());
++        }
++        break;
++    case QEvent::MouseMove: {
++        if (!m_dragged) break;
++        QMouseEvent *mouse = static_cast<QMouseEvent*>(event);
++        if (!(mouse->buttons() & Qt::LeftButton)) break;
++        if (dockOf(watched) != m_dragged) break;
++        m_lastPos = mouse->globalPos();
++        updateBar(dropAt(m_lastPos, m_dragged));
++        break;
++    }
++    case QEvent::MouseButtonRelease: {
++        if (!m_dragged) break;
++        QMouseEvent *mouse = static_cast<QMouseEvent*>(event);
++        if (mouse->button() != Qt::LeftButton) break;
++        const Drop drop = dropAt(mouse->globalPos(), m_dragged);
++        QPointer<QDockWidget> dragged = m_dragged;
++        endDrag();
++        if (drop.area && dragged) {
++            // after Qt has placed the docker its own way
++            QTimer::singleShot(0, this, [this, dragged, drop]() {
++                if (dragged) insertColumn(dragged, drop.area, drop.index);
++            });
++        }
++        break;
++    }
++    default:
++        break;
++    }
++    return false;
++}
++
++KisNovaDockColumns::Drop KisNovaDockColumns::dropAt(const QPoint &globalPos, QDockWidget *dragged) const
++{
++    Drop none;
++    if (!m_window || !dragged) return none;
++    const QPoint pos = m_window->mapFromGlobal(globalPos);
++
++    const Qt::DockWidgetArea areas[] = {Qt::LeftDockWidgetArea, Qt::RightDockWidgetArea};
++    for (Qt::DockWidgetArea area : areas) {
++        if (!(dragged->allowedAreas() & area)) continue;
++        const QList<Column> columns = columnsOf(m_window, area, dragged);
++        if (columns.isEmpty()) continue;
++
++        QRect whole;
++        Q_FOREACH (const Column &column, columns) whole |= column.rect;
++        if (pos.y() < whole.top() || pos.y() > whole.bottom()) continue;
++
++        // the edges between columns, and the two outer ones
++        for (int i = 0; i <= columns.size(); i++) {
++            int x;
++            if (i == 0) {
++                x = columns.first().rect.left();
++            } else if (i == columns.size()) {
++                x = columns.last().rect.right();
++            } else {
++                x = (columns[i - 1].rect.right() + columns[i].rect.left()) / 2;
++            }
++            if (qAbs(pos.x() - x) <= BAND) {
++                Drop drop;
++                drop.area = area;
++                drop.index = i;
++                drop.bar = QRect(x - BAR_WIDTH / 2, whole.top(), BAR_WIDTH, whole.height());
++                return drop;
++            }
++        }
++    }
++    return none;
++}
++
++void KisNovaDockColumns::updateBar(const Drop &drop)
++{
++    m_drop = drop;
++    if (!drop.area) {
++        if (m_bar) m_bar->hide();
++        return;
++    }
++    if (!m_bar) {
++        m_bar = new QWidget(m_window);
++        m_bar->setAttribute(Qt::WA_TransparentForMouseEvents);
++        m_bar->setAutoFillBackground(true);
++        QPalette palette = m_bar->palette();
++        palette.setColor(QPalette::Window, palette.color(QPalette::Highlight));
++        m_bar->setPalette(palette);
++    }
++    m_bar->setGeometry(drop.bar);
++    m_bar->raise();
++    m_bar->show();
++}
++
++void KisNovaDockColumns::endDrag()
++{
++    m_dragged.clear();
++    updateBar(Drop());
++}
++
++void KisNovaDockColumns::insertColumn(QDockWidget *dragged, int areaValue, int index)
++{
++    if (!m_window || !dragged) return;
++    const Qt::DockWidgetArea area = Qt::DockWidgetArea(areaValue);
++
++    QList<Column> columns = columnsOf(m_window, area, dragged);
++    if (columns.isEmpty()) return;
++
++    QList<int> widths;
++    Q_FOREACH (const Column &column, columns) widths << column.rect.width();
++
++    Group group;
++    group.docks << dragged;
++    group.current = dragged;
++    Row row;
++    row.groups << group;
++    Column added;
++    added.rows << row;
++    index = qBound(0, index, columns.size());
++    columns.insert(index, added);
++    widths.insert(index, qBound(120, dragged->width(), 400));
++
++    QList<QList<int>> heights;
++    Q_FOREACH (const Column &column, columns) {
++        QList<int> rowHeights;
++        Q_FOREACH (const Row &r, column.rows) rowHeights << r.rect.height();
++        heights << rowHeights;
++    }
++
++    // take the area apart...
++    QList<QDockWidget*> all;
++    Q_FOREACH (const Column &column, columns) {
++        Q_FOREACH (const Row &r, column.rows) {
++            Q_FOREACH (const Group &g, r.groups) all << g.docks;
++        }
++    }
++    Q_FOREACH (QDockWidget *dock, all) m_window->removeDockWidget(dock);
++
++    // ... and build it again: the columns' first dockers side by side,
++    // the rows under them, the groups of a row side by side, the tabs
++    QList<QDockWidget*> heads;
++    Q_FOREACH (const Column &column, columns) {
++        QDockWidget *head = column.rows.first().groups.first().docks.first();
++        m_window->addDockWidget(area, head, Qt::Horizontal);
++        heads << head;
++    }
++    QList<QList<QDockWidget*>> rowHeads;
++    Q_FOREACH (const Column &column, columns) {
++        QList<QDockWidget*> columnRowHeads;
++        QDockWidget *previous = nullptr;
++        Q_FOREACH (const Row &r, column.rows) {
++            QDockWidget *rowHead = r.groups.first().docks.first();
++            if (previous) m_window->splitDockWidget(previous, rowHead, Qt::Vertical);
++            previous = rowHead;
++            columnRowHeads << rowHead;
++        }
++        rowHeads << columnRowHeads;
++    }
++    Q_FOREACH (const Column &column, columns) {
++        Q_FOREACH (const Row &r, column.rows) {
++            QDockWidget *previous = nullptr;
++            Q_FOREACH (const Group &g, r.groups) {
++                QDockWidget *groupHead = g.docks.first();
++                if (previous) m_window->splitDockWidget(previous, groupHead, Qt::Horizontal);
++                previous = groupHead;
++            }
++        }
++    }
++    Q_FOREACH (const Column &column, columns) {
++        Q_FOREACH (const Row &r, column.rows) {
++            Q_FOREACH (const Group &g, r.groups) {
++                for (int i = 1; i < g.docks.size(); i++) {
++                    m_window->tabifyDockWidget(g.docks.first(), g.docks[i]);
++                }
++            }
++        }
++    }
++    Q_FOREACH (QDockWidget *dock, all) dock->show();
++    Q_FOREACH (const Column &column, columns) {
++        Q_FOREACH (const Row &r, column.rows) {
++            Q_FOREACH (const Group &g, r.groups) {
++                if (g.current) g.current->raise();
++            }
++        }
++    }
++
++    // the sizes they had, once the layout is applied
++    QPointer<QMainWindow> window = m_window;
++    QTimer::singleShot(0, this, [window, heads, widths, rowHeads, heights]() {
++        if (!window) return;
++        QList<QDockWidget*> liveHeads;
++        QList<int> liveWidths;
++        for (int i = 0; i < heads.size(); i++) {
++            if (heads[i]) {
++                liveHeads << heads[i];
++                liveWidths << widths[i];
++            }
++        }
++        window->resizeDocks(liveHeads, liveWidths, Qt::Horizontal);
++        for (int i = 0; i < rowHeads.size(); i++) {
++            if (rowHeads[i].size() > 1) {
++                window->resizeDocks(rowHeads[i], heights[i], Qt::Vertical);
++            }
++        }
++    });
++}
