@@ -1,0 +1,270 @@
+Krita Nova 140 - Layer rows: the name on top, locks under it, a preview arrow
+
+In the Layers docker, when a row is high enough for two lines:
+- the layer's name starts at the top of the row, level with the thumbnail
+  (info text, if shown, on the same line);
+- the property icons (locks, alpha, inherit alpha...) are under the name,
+  from its start;
+- at the right end, where the icons were, an arrow (a chevron in the text
+  color) shows the layer's preview when clicked or tapped, and hides it
+  when clicked again; its tooltip says so.
+Lower rows keep the icons at the right, next to the arrow.
+Hovering a layer no longer shows its preview (the tooltips of the error
+and color space icons stay). The row's bottom line and the progress bar
+run to the arrow.
+
+diff --git a/plugins/dockers/layerdocker/NodeDelegate.h b/plugins/dockers/layerdocker/NodeDelegate.h
+--- a/plugins/dockers/layerdocker/NodeDelegate.h
++++ b/plugins/dockers/layerdocker/NodeDelegate.h
+@@ -90,6 +90,14 @@
+     QRect menuButtonRect(const QStyleOptionViewItem &option, const QModelIndex &index) const;
+     /// \p option with the menu button strip removed: all other row geometry is laid out in it
+     QStyleOptionViewItem contentOption(const QStyleOptionViewItem &option, const QModelIndex &index) const;
++
++    /// Krita Nova (patch 140): the arrow at the right end that shows the
++    /// layer's preview (instead of hovering)
++    QRect previewButtonRect(const QStyleOptionViewItem &option, const QModelIndex &index) const;
++    void drawPreviewButton(QPainter *p, const QStyleOptionViewItem &option, const QModelIndex &index) const;
++    /// Krita Nova (patch 140): the name on top, the lock icons under it,
++    /// when the row is high enough for both
++    bool stackedLayout(const QStyleOptionViewItem &option) const;
+     void drawMenuButton(QPainter *p, const QStyleOptionViewItem &option, const QModelIndex &index) const;
+ 
+ public Q_SLOTS:
+diff --git a/plugins/dockers/layerdocker/NodeDelegate.cpp b/plugins/dockers/layerdocker/NodeDelegate.cpp
+--- a/plugins/dockers/layerdocker/NodeDelegate.cpp
++++ b/plugins/dockers/layerdocker/NodeDelegate.cpp
+@@ -140,6 +140,7 @@
+             drawThumbnail(p, content, index);
+             drawText(p, content, index); // BUG: Creating group moves things around (RTL-layout alignment)
+             drawIcons(p, content, index);
++            drawPreviewButton(p, content, index);
+             drawDecoration(p, content, index);
+             drawExpandButton(p, content, index);
+             drawAnimatedDecoration(p, content, index);
+@@ -247,6 +248,12 @@
+         bottomLeftPoint = visibilityRect.bottomLeft();
+         bottomRightPoint = iconsRectR.bottomRight();
+     }
++    // Krita Nova (patch 140): to the end of the row (the icons may be under the name)
++    if (option.direction == Qt::RightToLeft) {
++        bottomLeftPoint.setX(option.rect.left());
++    } else {
++        bottomRightPoint.setX(option.rect.right());
++    }
+ 
+     // bottom running horizontal line
+     p->drawLine(bottomLeftPoint.x(), bottomY,
+@@ -317,6 +324,51 @@
+     KritaUtils::renderExactRect(p, borderRect, scm.gridColor(option, d->view));
+ }
+ 
++bool NodeDelegate::stackedLayout(const QStyleOptionViewItem &option) const
++{
++    KisNodeViewColorScheme scm;
++    return d->rowHeight >= option.fontMetrics.height() + scm.iconSize()
++                           + 2 * scm.iconMargin() + 3 * scm.border();
++}
++
++QRect NodeDelegate::previewButtonRect(const QStyleOptionViewItem &option, const QModelIndex &index) const
++{
++    Q_UNUSED(index);
++    KisNodeViewColorScheme scm;
++    QRect rc(0, option.rect.top(), scm.iconSize() + 2 * scm.iconMargin(), d->rowHeight - scm.border());
++    if (option.direction == Qt::RightToLeft) {
++        rc.moveLeft(option.rect.left());
++    } else {
++        rc.moveRight(option.rect.right());
++    }
++    return rc;
++}
++
++void NodeDelegate::drawPreviewButton(QPainter *p, const QStyleOptionViewItem &option, const QModelIndex &index) const
++{
++    KisNodeViewColorScheme scm;
++    const QRect button = previewButtonRect(option, index);
++    const int size = scm.iconSize() / 2;
++    const QPointF c = QRectF(button).center();
++
++    // a chevron pointing out of the row
++    const qreal dir = option.direction == Qt::RightToLeft ? -1.0 : 1.0;
++    QPolygonF chevron;
++    chevron << QPointF(c.x() - dir * size / 4.0, c.y() - size / 2.0)
++            << QPointF(c.x() + dir * size / 4.0, c.y())
++            << QPointF(c.x() - dir * size / 4.0, c.y() + size / 2.0);
++
++    p->save();
++    p->setRenderHint(QPainter::Antialiasing, true);
++    QPen pen(option.palette.color(QPalette::Active, QPalette::Text), 1.5);
++    pen.setCapStyle(Qt::RoundCap);
++    pen.setJoinStyle(Qt::RoundJoin);
++    p->setPen(pen);
++    p->setOpacity((option.state & QStyle::State_Enabled) ? 0.8 : 0.35);
++    p->drawPolyline(chevron);
++    p->restore();
++}
++
+ QRect NodeDelegate::iconsRect(const QStyleOptionViewItem &option, const QModelIndex &index) const
+ {
+     KisNodeViewColorScheme scm;
+@@ -327,14 +379,30 @@
+         propCount * (scm.iconSize() + 2 * scm.iconMargin()) +
+         (propCount + 1) * scm.border();
+ 
++    const QRect preview = previewButtonRect(option, index);
++
++    // Krita Nova (patch 140): under the name, from its start
++    if (stackedLayout(option)) {
++        const QRect deco = decorationClickRect(option, index);
++        const int height = scm.iconSize() + 2 * scm.iconMargin();
++        QRect rc(0, option.rect.top() + d->rowHeight - scm.border() - height - scm.border(),
++                 iconsWidth, height);
++        if (option.direction == Qt::RightToLeft) {
++            rc.moveRight(deco.left() - 1);
++        } else {
++            rc.moveLeft(deco.right() + 1);
++        }
++        return rc;
++    }
++
+     QRect fitRect = QRect(0, 0, iconsWidth, d->rowHeight - scm.border());
+     // Move to current index
+     fitRect.moveTop(option.rect.topLeft().y());
+-    // Move to correct location.
++    // Move to correct location: next to the preview arrow (patch 140)
+     if (option.direction == Qt::RightToLeft) {
+-        fitRect.moveLeft(option.rect.topLeft().x());
++        fitRect.moveLeft(preview.right() + 1);
+     } else {
+-        fitRect.moveRight(option.rect.topRight().x());
++        fitRect.moveRight(preview.left() - 1);
+     }
+ 
+     return fitRect;
+@@ -354,6 +422,17 @@
+     const QRect decoRect = decorationClickRect(option, index);
+     const QRect iconRect = iconsRect(option, index);
+ 
++    // Krita Nova (patch 140): the name over the icons, up to the arrow
++    if (stackedLayout(option)) {
++        const QRect preview = previewButtonRect(option, index);
++        QRect rc((option.direction == Qt::RightToLeft) ? preview.topRight() : decoRect.topRight(),
++                 QPoint((option.direction == Qt::RightToLeft) ? decoRect.left() : preview.left(),
++                        iconRect.top() - 1));
++        rc.adjust(-(scm.border()+(minbearing/2)), 0,
++                   (scm.border()+(minbearing/2)), 0);
++        return rc;
++    }
++
+     QRect rc = QRect((option.direction == Qt::RightToLeft) ? iconRect.topRight() : decoRect.topRight(),
+                      (option.direction == Qt::RightToLeft) ? decoRect.bottomLeft() : iconRect.bottomLeft());
+     rc.adjust(-(scm.border()+(minbearing/2)), 0,
+@@ -365,8 +444,13 @@
+ void NodeDelegate::drawText(QPainter *p, const QStyleOptionViewItem &option, const QModelIndex &index) const
+ {
+     KisNodeViewColorScheme scm;
+-    const QRect rc = textRect(option, index).adjusted(scm.textMargin(), 0,
++    const bool stacked = stackedLayout(option);
++    // Krita Nova (patch 140): stacked, the name starts at the top of the row,
++    // level with the thumbnail
++    const QRect rc = textRect(option, index).adjusted(scm.textMargin(),
++                                                      stacked ? scm.thumbnailMargin() : 0,
+                                                       -scm.textMargin(), 0);
++    const Qt::Alignment nameAlign = Qt::AlignLeft | (stacked ? Qt::AlignTop : Qt::AlignVCenter);
+ 
+     QPen oldPen = p->pen();
+     const qreal oldOpacity = p->opacity(); // remember previous opacity
+@@ -381,14 +465,14 @@
+     const QString elided = p->fontMetrics().elidedText(text, Qt::ElideRight, rc.width());
+     KisConfig cfg(true);
+     if (cfg.layerInfoTextStyle() == KisConfig::LayerInfoTextStyle::INFOTEXT_NONE) {
+-        p->drawText(rc, Qt::AlignLeft | Qt::AlignVCenter, elided);
++        p->drawText(rc, nameAlign, elided);
+     }
+     else {
+         const QString infoText = index.data(KisNodeModel::InfoTextRole).toString();
+         if (infoText.isEmpty()) {
+-            p->drawText(rc, Qt::AlignLeft | Qt::AlignVCenter, elided);
++            p->drawText(rc, nameAlign, elided);
+         } else {
+-            bool useOneLine = cfg.useInlineLayerInfoText();
++            bool useOneLine = cfg.useInlineLayerInfoText() || stacked;
+             if (!useOneLine) {
+                 // check whether there is enough space for two lines
+                 const int textHeight = p->fontMetrics().height();
+@@ -403,7 +487,7 @@
+                 p->drawText(rc.adjusted(0, 0, 0, -rectCenter), Qt::AlignLeft | Qt::AlignBottom | Qt::TextSingleLine, elided);
+             }
+             else {
+-                p->drawText(rc.adjusted(0, 0, 0, 0), Qt::AlignLeft | Qt::AlignVCenter, elided);
++                p->drawText(rc.adjusted(0, 0, 0, 0), nameAlign, elided);
+             }
+             // draw the info-text
+             p->save();
+@@ -419,7 +503,7 @@
+             }
+             else {
+                 const QString infoTextElided = p->fontMetrics().elidedText(" "+infoText, Qt::ElideRight, rc.width()-nameWidth);
+-                p->drawText(rc.adjusted(nameWidth, 0, 0, 0), Qt::AlignLeft | Qt::AlignVCenter, infoTextElided);
++                p->drawText(rc.adjusted(nameWidth, 0, 0, 0), nameAlign, infoTextElided);
+             }
+             p->restore();
+         }
+@@ -741,7 +825,7 @@
+     p->setPen(scm.gridColor(option, d->view));
+ 
+     int x = 0;
+-    const int y = (d->rowHeight - scm.border() - scm.iconSize()) / 2;
++    const int y = (rc.height() - scm.iconSize()) / 2;
+     KisBaseNode::PropertyList props = index.data(KisNodeModel::PropertiesRole).value<KisBaseNode::PropertyList>();
+     QList<OptionalProperty> realProps = d->rightmostProperties(props);
+ 
+@@ -1080,6 +1164,24 @@
+     // Everything else in the row is laid out next to the menu button.
+     const QStyleOptionViewItem option = contentOption(fullOption, index);
+ 
++    // Krita Nova (patch 140): the arrow shows the layer's preview
++    if (index.column() != NodeView::VISIBILITY_COL && index.column() != NodeView::SELECTED_COL &&
++        (event->type() == QEvent::MouseButtonPress || event->type() == QEvent::MouseButtonDblClick ||
++         event->type() == QEvent::MouseButtonRelease)) {
++        QMouseEvent *mouseEvent = static_cast<QMouseEvent*>(event);
++        const QRect button = previewButtonRect(option, index);
++        if (button.contains(mouseEvent->pos())) {
++            if (event->type() == QEvent::MouseButtonPress) {
++                if (d->tip.isVisible()) {
++                    d->tip.hide();
++                } else {
++                    d->tip.showTip(button.center(), option, index);
++                }
++            }
++            return true;
++        }
++    }
++
+     //Explicitly handle mouse release events
+     if (event->type() == QEvent::MouseButtonRelease &&index.flags() & Qt::ItemIsEnabled)  {
+         //For some reason qt5 doesn't give us which button was released, From my testing i couldn't get a release event on rmb, so we assume that it's lmb
+@@ -1203,9 +1305,11 @@
+                     (hoveredProperty->id == KisLayerPropertiesIcons::layerError.id() ||
+                      hoveredProperty->id == KisLayerPropertiesIcons::layerColorSpaceMismatch.id())) {
+                 QToolTip::showText(helpEvent->globalPos(), hoveredProperty->state.toString(), d->view);
+-            } else {
+-                d->tip.showTip(helpEvent->pos(), option, index);
++            } else if (previewButtonRect(option, index).contains(helpEvent->pos())) {
++                QToolTip::showText(helpEvent->globalPos(),
++                                   i18nc("@info:tooltip", "Show the layer's preview"), d->view);
+             }
++            // Krita Nova (patch 140): no preview on hover; the arrow shows it
+         }
+         return true;
+     }
+@@ -1377,7 +1481,8 @@
+         KisNodeViewColorScheme scm;
+ 
+         const QRect thumbnailRect = thumbnailClickRect(option, index);
+-        const QRect iconsRectR    = iconsRect(option, index);
++        // Krita Nova (patch 140): up to the arrow
++        const QRect iconsRectR    = previewButtonRect(option, index);
+         const int height = 5;
+         const QRect rc = QRect(
+             ((option.direction == Qt::RightToLeft) ?

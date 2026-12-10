@@ -1,0 +1,164 @@
+Krita Nova 141 - Reference docker: smaller dial, no size, can be much narrower
+
+- the rotation dial and its angle are 20 px high (they were as high as a
+  spin box, too big for the status bar); on Android a tap still opens the
+  big dial (patch 134)
+- the image size is no longer shown
+- the panel can be much narrower and lower (the view down to 32 px): the
+  button row and the status bar are strips that keep their buttons'
+  size; what does not fit hides at the end and is dragged into view
+  (kinetic scrolling, like Krita's other scrolling lists) or scrolled
+  with the wheel
+
+diff --git a/plugins/dockers/referencedocker/NovaReferenceDocker.h b/plugins/dockers/referencedocker/NovaReferenceDocker.h
+--- a/plugins/dockers/referencedocker/NovaReferenceDocker.h
++++ b/plugins/dockers/referencedocker/NovaReferenceDocker.h
+@@ -66,7 +66,6 @@
+     QToolButton *m_pick {nullptr};
+ 
+     // Krita Nova (patch 138): the panel's own status bar
+-    QLabel *m_sizeLabel {nullptr};
+     KisAngleSelector *m_angle {nullptr};
+     QLabel *m_zoomLabel {nullptr};
+     QSlider *m_zoomSlider {nullptr};
+diff --git a/plugins/dockers/referencedocker/NovaReferenceDocker.cpp b/plugins/dockers/referencedocker/NovaReferenceDocker.cpp
+--- a/plugins/dockers/referencedocker/NovaReferenceDocker.cpp
++++ b/plugins/dockers/referencedocker/NovaReferenceDocker.cpp
+@@ -19,6 +19,9 @@
+ #include <QFile>
+ #include <QStandardPaths>
+ #include <QToolButton>
++#include <QScrollArea>
++#include <QScrollBar>
++#include <QWheelEvent>
+ #include <QLabel>
+ #include <QSlider>
+ #include <QLocale>
+@@ -38,6 +41,7 @@
+ #include <KoIcon.h>
+ #include <KisMimeDatabase.h>
+ #include <KisAngleSelector.h>
++#include <KisKineticScroller.h>
+ 
+ #include "NovaReferenceView.h"
+ 
+@@ -58,6 +62,51 @@
+ }
+ }
+ 
++namespace {
++
++/// Krita Nova (patch 141): the wheel scrolls a strip sideways
++class StripWheel : public QObject
++{
++public:
++    using QObject::QObject;
++
++protected:
++    bool eventFilter(QObject *watched, QEvent *event) override
++    {
++        if (event->type() != QEvent::Wheel) return false;
++        QScrollArea *area = qobject_cast<QScrollArea*>(watched->parent());
++        if (!area || area->horizontalScrollBar()->maximum() <= 0) return false;
++        QWheelEvent *wheel = static_cast<QWheelEvent*>(event);
++        const int delta = wheel->angleDelta().y() != 0 ? wheel->angleDelta().y() : wheel->angleDelta().x();
++        QScrollBar *bar = area->horizontalScrollBar();
++        bar->setValue(bar->value() - delta / 4);
++        return true;
++    }
++};
++
++/// Krita Nova (patch 141): a row of controls the panel can be narrower
++/// than: what does not fit hides at the end, dragged (or scrolled) into view
++QScrollArea *makeStrip(QWidget *parent, QWidget *content)
++{
++    QScrollArea *area = new QScrollArea(parent);
++    area->setFrameShape(QFrame::NoFrame);
++    area->setHorizontalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
++    area->setVerticalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
++    area->setWidgetResizable(true);
++    content->setMinimumWidth(content->minimumSizeHint().width());
++    area->setWidget(content);
++    area->setFixedHeight(content->sizeHint().height());
++    area->setMinimumWidth(24);
++    area->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Fixed);
++    area->viewport()->setAutoFillBackground(false);
++    content->setAutoFillBackground(false);
++    area->viewport()->installEventFilter(new StripWheel(area));
++    KisKineticScroller::createPreconfiguredScroller(area);
++    return area;
++}
++
++}
++
+ NovaReferenceDocker::NovaReferenceDocker()
+     : QDockWidget(i18nc("@title:window", "Reference"))
+ {
+@@ -67,7 +116,9 @@
+     layout->setSpacing(8);
+ 
+     // the image list and its buttons, one row
+-    QHBoxLayout *bar = new QHBoxLayout();
++    QWidget *topRow = new QWidget(page);
++    QHBoxLayout *bar = new QHBoxLayout(topRow);
++    bar->setContentsMargins(0, 0, 0, 0);
+     bar->setSpacing(4);
+     m_combo = new QComboBox(page);
+     m_combo->setMinimumHeight(BUTTON_SIZE);
+@@ -89,7 +140,7 @@
+     bar->addSpacing(4);
+     bar->addWidget(m_flip);
+     bar->addWidget(m_pick);
+-    layout->addLayout(bar);
++    layout->addWidget(makeStrip(page, topRow));
+ 
+     m_view = new NovaReferenceView(page);
+     layout->addWidget(m_view, 1);
+@@ -98,11 +149,10 @@
+     // reference: its size, rotation, zoom and fit
+     QHBoxLayout *status = new QHBoxLayout();
+     status->setSpacing(12);
+-    m_sizeLabel = new QLabel(page);
+-    m_sizeLabel->setToolTip(i18nc("@info:tooltip", "Size of the reference image"));
+-    status->addWidget(m_sizeLabel);
++    // (patch 141: no image size; a small dial, 20 px)
+ 
+     m_angle = new KisAngleSelector(page);
++    m_angle->setWidgetsHeight(20);
+     m_angle->setRange(-180.0, 180.0);
+     m_angle->setIncreasingDirection(KisAngleGauge::IncreasingDirection_Clockwise);
+     m_angle->setFlipOptionsMode(KisAngleSelector::FlipOptionsMode_ContextMenu);
+@@ -128,7 +178,7 @@
+     statusRow->setFixedHeight(26);
+     status->setContentsMargins(0, 0, 0, 0);
+     statusRow->setLayout(status);
+-    layout->addWidget(statusRow);
++    layout->addWidget(makeStrip(page, statusRow));
+     setWidget(page);
+ 
+     connect(m_angle, &KisAngleSelector::angleChanged, m_view, &NovaReferenceView::setRotation);
+@@ -225,11 +275,6 @@
+ void NovaReferenceDocker::updateStatus()
+ {
+     const bool has = m_view->hasImage();
+-    const QSize size = m_view->imageSize();
+-    m_sizeLabel->setText(has ? QStringLiteral("%1 x %2")
+-                                   .arg(QLocale().toString(size.width()))
+-                                   .arg(QLocale().toString(size.height()))
+-                             : QString());
+     m_zoomLabel->setText(has ? QLocale().toString(m_view->zoom() * 100.0, 'f', 1) + QLatin1Char('%')
+                              : QString());
+ 
+diff --git a/plugins/dockers/referencedocker/NovaReferenceView.cpp b/plugins/dockers/referencedocker/NovaReferenceView.cpp
+--- a/plugins/dockers/referencedocker/NovaReferenceView.cpp
++++ b/plugins/dockers/referencedocker/NovaReferenceView.cpp
+@@ -39,7 +39,8 @@
+     setAttribute(Qt::WA_AcceptTouchEvents);
+     setAcceptDrops(true);
+     setMouseTracking(true);
+-    setMinimumSize(80, 80);
++    // (patch 141: the panel can be much smaller)
++    setMinimumSize(32, 32);
+     setFocusPolicy(Qt::ClickFocus);
+ 
+     // Krita Nova (patch 137): held keys, for the Zoom Canvas shortcuts
