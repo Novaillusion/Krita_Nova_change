@@ -1,0 +1,82 @@
+Krita Nova 142 - Reference status bar: the angle's number shows whole
+
+Patch 141 made the angle selector 20 px high to shrink its dial, which
+squeezed the spin box too: its number sat low and was cut off. Now only
+the dial is 20 px (set again after style or font changes, when the
+selector sizes its parts); the angle keeps its own height, and the
+status bar is as high as it needs (26 px at least).
+
+diff --git a/plugins/dockers/referencedocker/NovaReferenceDocker.cpp b/plugins/dockers/referencedocker/NovaReferenceDocker.cpp
+--- a/plugins/dockers/referencedocker/NovaReferenceDocker.cpp
++++ b/plugins/dockers/referencedocker/NovaReferenceDocker.cpp
+@@ -20,6 +20,8 @@
+ #include <QStandardPaths>
+ #include <QToolButton>
+ #include <QScrollArea>
++#include <QPointer>
++#include <QTimer>
+ #include <QScrollBar>
+ #include <QWheelEvent>
+ #include <QLabel>
+@@ -64,6 +66,36 @@
+ 
+ namespace {
+ 
++/// Krita Nova (patch 142): only the dial of an angle selector is small; the
++/// angle keeps its own height (squeezed, its number was cut off). The
++/// selector sizes its parts again when the style or font changes.
++const int SMALL_DIAL = 20;
++
++class SmallDial : public QObject
++{
++public:
++    using QObject::QObject;
++
++    static void apply(QWidget *selector)
++    {
++        Q_FOREACH (KisAngleGauge *gauge, selector->findChildren<KisAngleGauge*>()) {
++            gauge->setFixedSize(SMALL_DIAL, SMALL_DIAL);
++        }
++    }
++
++protected:
++    bool eventFilter(QObject *watched, QEvent *event) override
++    {
++        if (event->type() == QEvent::StyleChange || event->type() == QEvent::FontChange) {
++            QPointer<QWidget> selector = qobject_cast<QWidget*>(watched);
++            QTimer::singleShot(0, this, [selector]() {
++                if (selector) apply(selector);
++            });
++        }
++        return false;
++    }
++};
++
+ /// Krita Nova (patch 141): the wheel scrolls a strip sideways
+ class StripWheel : public QObject
+ {
+@@ -152,12 +184,13 @@
+     // (patch 141: no image size; a small dial, 20 px)
+ 
+     m_angle = new KisAngleSelector(page);
+-    m_angle->setWidgetsHeight(20);
+     m_angle->setRange(-180.0, 180.0);
+     m_angle->setIncreasingDirection(KisAngleGauge::IncreasingDirection_Clockwise);
+     m_angle->setFlipOptionsMode(KisAngleSelector::FlipOptionsMode_ContextMenu);
+     m_angle->useFlatSpinBox(true);
+     m_angle->setToolTip(i18nc("@info:tooltip", "Rotate the reference"));
++    SmallDial::apply(m_angle);
++    m_angle->installEventFilter(new SmallDial(m_angle));
+     status->addWidget(m_angle);
+     status->addStretch(1);
+ 
+@@ -175,7 +208,8 @@
+     status->addWidget(m_fit);
+ 
+     QWidget *statusRow = new QWidget(page);
+-    statusRow->setFixedHeight(26);
++    // as high as the angle needs, at least 26 px (patch 142)
++    statusRow->setFixedHeight(qMax(26, m_angle->sizeHint().height()));
+     status->setContentsMargins(0, 0, 0, 0);
+     statusRow->setLayout(status);
+     layout->addWidget(makeStrip(page, statusRow));
