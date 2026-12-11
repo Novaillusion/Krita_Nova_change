@@ -1,0 +1,79 @@
+Krita Nova 143 - Instant canvas preview: no waiting for the image (crash)
+
+Krita crashed (SAFE ASSERT in KisSignalCompressor::slotTimerExpired) while
+a filter dialog's slider was dragged: the dialog's update compressor
+emitted updatePreview() -> novaShowOnCanvas() -> KisCanvas2::
+setDisplayFilter(), which waits for the image in a nested event loop
+(blockUntilOperationsFinishedForced); the same compressor's timer fired
+inside it, while it was still emitting.
+
+The preview needs none of that: it keeps Krita's color management, so the
+canvas textures do not change. KisCanvas2::novaSetPreviewDisplayFilter()
+gives the filter to the OpenGL canvas' shader only (no waiting, no change
+to the color selectors' colors); it refuses when another display filter
+(OCIO) is in use. The dialog shows and takes away its preview with it.
+
+diff --git a/libs/ui/canvas/kis_canvas2.h b/libs/ui/canvas/kis_canvas2.h
+--- a/libs/ui/canvas/kis_canvas2.h
++++ b/libs/ui/canvas/kis_canvas2.h
+@@ -168,6 +168,17 @@
+     KisCanvasDecorationSP decoration(const QString& id) const;
+ 
+     void setDisplayFilter(QSharedPointer<KisDisplayFilter> displayFilter);
++
++    /**
++     * Krita Nova (patch 143): shows \p preview (or none) in the OpenGL
++     * canvas' shader only, without waiting for the image or touching the
++     * colors of the color selectors. For a filter that keeps Krita's color
++     * management (no texture refresh). setDisplayFilter() waits for the
++     * image in a nested event loop: called from the filter dialog's update
++     * that crashed Krita (KisSignalCompressor entered again). False when
++     * another display filter (OCIO) is in use.
++     */
++    bool novaSetPreviewDisplayFilter(QSharedPointer<KisDisplayFilter> preview);
+     QSharedPointer<KisDisplayFilter> displayFilter() const;
+ 
+     KisDisplayColorConverter *displayColorConverter() const;
+diff --git a/libs/ui/canvas/kis_canvas2.cpp b/libs/ui/canvas/kis_canvas2.cpp
+--- a/libs/ui/canvas/kis_canvas2.cpp
++++ b/libs/ui/canvas/kis_canvas2.cpp
+@@ -923,6 +923,14 @@
+     image->unlock();
+ }
+ 
++bool KisCanvas2::novaSetPreviewDisplayFilter(QSharedPointer<KisDisplayFilter> preview)
++{
++    if (m_d->displayColorConverter.displayFilter()) return false;
++    if (preview && !preview->useInternalColorManagement()) return false;
++    m_d->canvasWidget->setDisplayFilter(preview);
++    return true;
++}
++
+ QSharedPointer<KisDisplayFilter> KisCanvas2::displayFilter() const
+ {
+     return m_d->displayColorConverter.displayFilter();
+diff --git a/libs/ui/dialogs/kis_dlg_filter.cpp b/libs/ui/dialogs/kis_dlg_filter.cpp
+--- a/libs/ui/dialogs/kis_dlg_filter.cpp
++++ b/libs/ui/dialogs/kis_dlg_filter.cpp
+@@ -359,8 +359,9 @@
+     }
+ 
+     if (!d->novaCanvasPreviewShown) {
++        // patch 143: without waiting for the image (that crashed Krita)
++        if (!canvas->novaSetPreviewDisplayFilter(d->novaCanvasPreview)) return false;
+         d->novaCanvasPreviewShown = true;
+-        canvas->setDisplayFilter(d->novaCanvasPreview);
+     }
+     canvas->updateCanvas();
+     return true;
+@@ -372,8 +373,8 @@
+     d->novaCanvasPreviewShown = false;
+ 
+     KisCanvas2 *canvas = d->view ? d->view->canvasBase() : nullptr;
+-    if (canvas && canvas->displayFilter() == d->novaCanvasPreview) {
+-        canvas->setDisplayFilter(QSharedPointer<KisDisplayFilter>());
++    if (canvas) {
++        canvas->novaSetPreviewDisplayFilter(QSharedPointer<KisDisplayFilter>());
+     }
+ }
+ 
