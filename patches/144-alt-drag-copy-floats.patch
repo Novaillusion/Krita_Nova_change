@@ -1,0 +1,42 @@
+Krita Nova 144 - Alt+drag: the copy of selected pixels floats until done
+
+With the Move tool and a selection, Alt+drag copies the selected pixels
+(patch 40), but the next drag started a new move: the copy was merged into
+the layer first, so it replaced the pixels under it, and moving it again
+left a hole there.
+
+Now the copy floats, like in PhotoCraft and Photoshop: later drags (and the
+arrow keys) move the same copy, and the pixels under it stay as they were.
+It is merged into the layer only when the selection is done (Deselect,
+Enter, another tool or layer, a click outside the image). A new Alt+drag
+drops the floating copy where it is shown and floats a new copy.
+
+Layer duplicates (Alt+drag without a selection) work as before.
+
+diff --git a/plugins/tools/basictools/kis_tool_move.cc b/plugins/tools/basictools/kis_tool_move.cc
+--- a/plugins/tools/basictools/kis_tool_move.cc
++++ b/plugins/tools/basictools/kis_tool_move.cc
+@@ -177,7 +177,11 @@
+         // restart stroke when the mode has changed or the user tried to
+         // pick another layer in "layer under cursor" mode.
+         if (m_strokeId &&
+-                (duplicate || m_duplicating ||
++                (duplicate ||
++                 // Krita Nova (patch 144): an Alt+dragged copy of selected
++                 // pixels floats until the selection is done - later drags
++                 // move the same copy, the pixels under it stay
++                 (m_duplicating && !m_currentlyUsingSelection) ||
+                  m_currentMode != mode ||
+                  m_currentlyUsingSelection != canUseSelectionMode ||
+                  (!m_currentlyUsingSelection &&
+@@ -580,7 +584,9 @@
+     m_dragPos = pos;
+ 
+     if (m_strokeId) {
+-        endStroke(); // the previous moves are done: duplicate what they made
++        // the previous moves are done: drop a floating copy where it is
++        // shown (like Photoshop and PhotoCraft) and duplicate what they made
++        endStroke();
+     }
+ 
+     if (startStrokeImpl(mode, &pos, true)) {
