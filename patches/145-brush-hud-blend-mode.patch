@@ -1,0 +1,117 @@
+Krita Nova 145 - On-Canvas Brush Editor: blending mode
+
+Under the brush properties (Size, Opacity, Angle...) of the On-Canvas
+Brush Editor, a blending mode list: the same list as the brush toolbar's
+(categories, favourites), limited to the modes the current layer's colour
+space has. It sets the brush's blending mode (the CurrentCompositeOp
+canvas resource), so the toolbar follows, and it follows the toolbar, the
+blending mode shortcuts, brush changes and layer changes.
+
+The row has the same margins as the property rows above it.
+
+diff --git a/plugins/dockers/brushhud/kis_brush_hud.h b/plugins/dockers/brushhud/kis_brush_hud.h
+--- a/plugins/dockers/brushhud/kis_brush_hud.h
++++ b/plugins/dockers/brushhud/kis_brush_hud.h
+@@ -38,6 +38,8 @@
+ 
+ private:
+     void clearProperties() const;
++    /// Krita Nova (patch 145): the blending mode list follows the brush and the layer
++    void novaUpdateCompositeOp();
+ 
+ private:
+     struct Private;
+diff --git a/plugins/dockers/brushhud/kis_brush_hud.cpp b/plugins/dockers/brushhud/kis_brush_hud.cpp
+--- a/plugins/dockers/brushhud/kis_brush_hud.cpp
++++ b/plugins/dockers/brushhud/kis_brush_hud.cpp
+@@ -30,6 +30,13 @@
+ #include "kis_dlg_brush_hud_config.h"
+ #include "kis_brush_hud_properties_config.h"
+ #include "kis_elided_label.h"
++#include "widgets/kis_cmb_composite.h"
++#include <KoCompositeOpRegistry.h>
++#include <KoID.h>
++#include <KoColorSpace.h>
++#include "kis_paint_device.h"
++#include "kis_node.h"
++#include "kis_signals_blocker.h"
+ 
+ #include "kis_canvas2.h"
+ #include "KisViewManager.h"
+@@ -54,6 +61,9 @@
+     KisSignalAutoConnectionsStore presetConnections;
+ 
+     KisPaintOpPresetSP currentPreset;
++
++    /// Krita Nova (patch 145): the brush blending mode, under the properties
++    QPointer<KisCompositeOpComboBox> cmbCompositeOp;
+ };
+ 
+ KisBrushHud::KisBrushHud(KisCanvasResourceProvider *provider, QWidget *parent)
+@@ -136,6 +146,7 @@
+             w->setPalette(qApp->palette());
+         }
+     }
++    if (m_d->cmbCompositeOp) m_d->cmbCompositeOp->setPalette(qApp->palette());
+     for(int i=0; i<m_d->wdgProperties->children().size(); i++) {
+         KisUniformPaintOpPropertyWidget *w = qobject_cast<KisUniformPaintOpPropertyWidget*>(m_d->wdgProperties->children().at(i));
+         if (w) {
+@@ -220,9 +231,48 @@
+         }
+     }
+ 
++    // Krita Nova (patch 145): the brush blending mode, the same list as the
++    // tool options' (and the brush toolbar's) - they change each other
++    // through the canvas resource
++    {
++        QWidget *row = new QWidget(m_d->wdgProperties);
++        QVBoxLayout *rowLayout = new QVBoxLayout(row); // the margins of the other rows
++        KisCompositeOpComboBox *combo = new KisCompositeOpComboBox(row);
++        combo->setToolTip(i18n("Blending Mode"));
++        rowLayout->addWidget(combo);
++        row->setSizePolicy(QSizePolicy::MinimumExpanding, QSizePolicy::Fixed);
++        m_d->propertiesLayout->addWidget(row);
++        m_d->cmbCompositeOp = combo;
++
++        novaUpdateCompositeOp();
++        connect(combo, QOverload<int>::of(&QComboBox::currentIndexChanged), this, [this]() {
++            if (!m_d->cmbCompositeOp) return;
++            const QString id = m_d->cmbCompositeOp->selectedCompositeOp().id();
++            if (!id.isEmpty() && id != m_d->provider->currentCompositeOp()) {
++                m_d->provider->setCurrentCompositeOp(id);
++            }
++        });
++    }
++
+     m_d->propertiesLayout->addStretch();
+ }
+ 
++void KisBrushHud::novaUpdateCompositeOp()
++{
++    if (!m_d->cmbCompositeOp) return;
++
++    KisNodeSP node = m_d->provider->currentNode();
++    if (node && node->paintDevice()) {
++        m_d->cmbCompositeOp->validate(node->paintDevice()->compositionSourceColorSpace());
++    }
++
++    QString id = m_d->provider->currentCompositeOp();
++    if (id.isEmpty()) id = KoCompositeOpRegistry::instance().getDefaultCompositeOp().id();
++
++    KisSignalsBlocker b(m_d->cmbCompositeOp);
++    m_d->cmbCompositeOp->selectCompositeOp(KoID(id));
++}
++
+ void KisBrushHud::showEvent(QShowEvent *event)
+ {
+     m_d->connections.clear();
+@@ -249,6 +299,9 @@
+ 
+     if (key == KoCanvasResource::CurrentPaintOpPreset) {
+         updateProperties();
++    } else if (key == KoCanvasResource::CurrentCompositeOp ||
++               key == KoCanvasResource::CurrentKritaNode) {
++        novaUpdateCompositeOp(); // Krita Nova (patch 145)
+     }
+ }
+ 
