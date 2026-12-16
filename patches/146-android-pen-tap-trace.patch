@@ -1,0 +1,168 @@
+Krita Nova 146 - Android: pen tap trace (diagnostic)
+
+Quick pen taps on menus (the Filter menu, the Layers docker's menus...)
+sometimes do nothing on Android, while slow taps and fingers work. To see
+where such a tap goes, an application event filter (PenTapTrace, installed
+with the touch-friendly style, so Android only) writes to the Krita log
+(Help > Show Krita log for bug reports):
+
+- tablet presses / releases (position, buttons, pressure),
+- mouse presses / releases / double clicks (button, source: 0 real,
+  1 from touch by the system, 2 synthesized by Qt, 3 by the application),
+- context menu events,
+- menus shown and hidden, and the menu actions triggered,
+
+each with the widget that received it first, the open popup if any, and
+the milliseconds since start. Moves are not written. Only the first 600
+lines of each session, so it costs nothing afterwards.
+
+diff --git a/libs/ui/KisTouchFriendlyStyle.cpp b/libs/ui/KisTouchFriendlyStyle.cpp
+--- a/libs/ui/KisTouchFriendlyStyle.cpp
++++ b/libs/ui/KisTouchFriendlyStyle.cpp
+@@ -24,6 +24,10 @@
+ #include <QMenu>
+ #include <QTimer>
+ #include <QStyleOptionMenuItem>
++#include <QTabletEvent>
++#include <QElapsedTimer>
++#include <QAction>
++#include <KisUsageLogger.h>
+ 
+ #include <kis_icon_utils.h>
+ #include <klocalizedstring.h>
+@@ -589,6 +593,129 @@
+ 
+ MenuTapFeedback *MenuTapFeedback::s_instance = nullptr;
+ 
++/**
++ * Krita Nova (patch 146): a pen tap trace, to find why quick pen taps on
++ * menus sometimes do nothing on Android. Writes presses, releases,
++ * double clicks, context menus, menus shown / hidden and menu actions
++ * triggered (not moves) to the Krita log (Help > Show Krita log for bug
++ * reports), the first MAX_LINES of each session.
++ */
++class PenTapTrace : public QObject
++{
++public:
++    static void install()
++    {
++        if (!s_instance) {
++            s_instance = new PenTapTrace(qApp);
++            s_instance->m_clock.start();
++            qApp->installEventFilter(s_instance);
++            KisUsageLogger::log(QStringLiteral("[pen] tap trace on (Krita Nova patch 146)"));
++        }
++    }
++
++protected:
++    bool eventFilter(QObject *watched, QEvent *event) override
++    {
++        if (m_lines >= MAX_LINES) return false;
++
++        const QEvent::Type type = event->type();
++        QWidget *widget = qobject_cast<QWidget *>(watched);
++        if (!widget) return false;
++
++        QString what;
++        switch (type) {
++        case QEvent::TabletPress:
++        case QEvent::TabletRelease: {
++            QTabletEvent *te = static_cast<QTabletEvent *>(event);
++            if (isRepeat(event, te->timestamp())) return false;
++            what = QStringLiteral("%1 pos %2,%3 buttons %4 pressure %5")
++                       .arg(type == QEvent::TabletPress ? QStringLiteral("TabletPress") : QStringLiteral("TabletRelease"))
++                       .arg(te->globalPos().x()).arg(te->globalPos().y())
++                       .arg(int(te->buttons()))
++                       .arg(te->pressure(), 0, 'f', 2);
++            break;
++        }
++        case QEvent::MouseButtonPress:
++        case QEvent::MouseButtonRelease:
++        case QEvent::MouseButtonDblClick: {
++            QMouseEvent *me = static_cast<QMouseEvent *>(event);
++            if (isRepeat(event, me->timestamp())) return false;
++            what = QStringLiteral("%1 pos %2,%3 button %4 buttons %5 source %6")
++                       .arg(type == QEvent::MouseButtonPress ? QStringLiteral("MousePress")
++                            : type == QEvent::MouseButtonRelease ? QStringLiteral("MouseRelease")
++                                                                 : QStringLiteral("MouseDblClick"))
++                       .arg(me->globalPos().x()).arg(me->globalPos().y())
++                       .arg(int(me->button())).arg(int(me->buttons()))
++                       .arg(int(me->source()));
++            break;
++        }
++        case QEvent::ContextMenu:
++            what = QStringLiteral("ContextMenu");
++            break;
++        case QEvent::Show:
++        case QEvent::Hide: {
++            QMenu *menu = qobject_cast<QMenu *>(widget);
++            if (!menu) return false;
++            what = type == QEvent::Show ? QStringLiteral("MenuShow '%1'").arg(menu->title())
++                                        : QStringLiteral("MenuHide '%1'").arg(menu->title());
++            if (type == QEvent::Show && !menu->property("_novaPenTraced").toBool()) {
++                menu->setProperty("_novaPenTraced", true);
++                connect(menu, &QMenu::triggered, this, [this](QAction *action) {
++                    write(QStringLiteral("MenuTriggered '%1'").arg(action ? action->text() : QString()));
++                });
++            }
++            break;
++        }
++        default:
++            return false;
++        }
++
++        QWidget *popup = QApplication::activePopupWidget();
++        write(QStringLiteral("%1 -> %2 '%3'%4")
++                  .arg(what)
++                  .arg(QString::fromLatin1(widget->metaObject()->className()))
++                  .arg(widget->objectName())
++                  .arg(popup ? QStringLiteral(" (popup %1)").arg(QString::fromLatin1(popup->metaObject()->className()))
++                             : QString()));
++        return false;
++    }
++
++private:
++    using QObject::QObject;
++
++    /// an ignored event goes on to the parents: log only its first receiver
++    bool isRepeat(QEvent *event, ulong timestamp)
++    {
++        if (event == m_lastEvent && event->type() == m_lastType && timestamp == m_lastTimestamp) {
++            return true;
++        }
++        m_lastEvent = event;
++        m_lastType = event->type();
++        m_lastTimestamp = timestamp;
++        return false;
++    }
++
++    void write(const QString &line)
++    {
++        if (m_lines >= MAX_LINES) return;
++        ++m_lines;
++        KisUsageLogger::log(QStringLiteral("[pen] %1 ms %2").arg(m_clock.elapsed()).arg(line));
++        if (m_lines == MAX_LINES) {
++            KisUsageLogger::log(QStringLiteral("[pen] tap trace full"));
++        }
++    }
++
++    static constexpr int MAX_LINES = 600;
++    static PenTapTrace *s_instance;
++    QElapsedTimer m_clock;
++    int m_lines {0};
++    QEvent *m_lastEvent {nullptr};
++    QEvent::Type m_lastType {QEvent::None};
++    ulong m_lastTimestamp {0};
++};
++
++PenTapTrace *PenTapTrace::s_instance = nullptr;
++
+ } // namespace
+ 
+ KisTouchFriendlyStyle::KisTouchFriendlyStyle(const QString &baseStyleName)
+@@ -666,4 +793,5 @@
+     FloatingDockResizer::install();
+     DialogFramer::install();
+     MenuTapFeedback::install();
++    PenTapTrace::install(); // Krita Nova (patch 146), Android only
+ }
