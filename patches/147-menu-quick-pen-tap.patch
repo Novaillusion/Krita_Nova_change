@@ -1,0 +1,123 @@
+Krita Nova 147 - Android: quick pen taps on menu items run the item
+
+The pen tap trace (patch 146) showed quick pen taps (15-30 ms) on items of
+the Layers docker's menu closing the menu without running the item, while
+a slow tap (350 ms) on the same item ran it. Both reached the menu as a
+press and a release, and the release was held back for the tap feedback
+(patch 53) and replayed 150 ms later.
+
+QMenu runs an item only when a release ends a press on the item it has
+active; after a quick tap it no longer took the replayed release that way
+and closed instead. The tap feedback now replays the whole click (press,
+then release) on the item, so the menu always sees a complete click.
+
+The trace gains what the menu had active when the tap ended and when the
+click is replayed, and how many mouse moves menus got in between, to check
+the fix.
+
+diff --git a/libs/ui/KisTouchFriendlyStyle.cpp b/libs/ui/KisTouchFriendlyStyle.cpp
+--- a/libs/ui/KisTouchFriendlyStyle.cpp
++++ b/libs/ui/KisTouchFriendlyStyle.cpp
+@@ -564,6 +564,11 @@
+             return false;
+         }
+ 
++        // Krita Nova (patch 147): what the menu had when the tap ended
++        traceLine(QStringLiteral("hold release on '%1', active '%2'")
++                      .arg(action->text())
++                      .arg(menu->activeAction() ? menu->activeAction()->text() : QStringLiteral("-")));
++
+         menu->setActiveAction(action);
+         menu->update();
+ 
+@@ -575,11 +580,30 @@
+ 
+         QTimer::singleShot(KisTouchFriendlyStyle::MENU_TAP_FEEDBACK_MS, this,
+                            [this, menuPointer, localPos, windowPos, screenPos, modifiers]() {
+-            if (!menuPointer || !menuPointer->isVisible()) return;
++            if (!menuPointer || !menuPointer->isVisible()) {
++                traceLine(QStringLiteral("replay skipped: the menu is gone"));
++                return;
++            }
++            QAction *under = menuPointer->actionAt(localPos.toPoint());
++            traceLine(QStringLiteral("replay on '%1', active '%2'")
++                          .arg(under ? under->text() : QStringLiteral("-"))
++                          .arg(menuPointer->activeAction() ? menuPointer->activeAction()->text() : QStringLiteral("-")));
++
++            // Krita Nova (patch 147): a quick pen tap closed the menu without
++            // running the item: by the time the held release came, the menu
++            // no longer took it as the end of a press on that item (QMenu
++            // runs an item only when the release ends a press on the item
++            // it has active). Replay the whole click, press and release, so
++            // the menu always sees a complete click on the item.
++            QMouseEvent press(QEvent::MouseButtonPress, localPos, windowPos, screenPos,
++                              Qt::LeftButton, Qt::LeftButton, modifiers, Qt::MouseEventSynthesizedByApplication);
+             QMouseEvent release(QEvent::MouseButtonRelease, localPos, windowPos, screenPos,
+                                 Qt::LeftButton, Qt::NoButton, modifiers, Qt::MouseEventSynthesizedByApplication);
+             m_replaying = true;
+-            QCoreApplication::sendEvent(menuPointer, &release);
++            QCoreApplication::sendEvent(menuPointer, &press);
++            if (menuPointer && menuPointer->isVisible()) {
++                QCoreApplication::sendEvent(menuPointer, &release);
++            }
+             m_replaying = false;
+         });
+         return true;
+@@ -587,8 +611,18 @@
+ 
+ private:
+     using QObject::QObject;
++
++    /// Krita Nova (patch 147): part of the pen tap trace (patch 146)
++    void traceLine(const QString &line)
++    {
++        if (m_traceLines >= 200) return;
++        ++m_traceLines;
++        KisUsageLogger::log(QStringLiteral("[pen] menu tap: %1").arg(line));
++    }
++
+     static MenuTapFeedback *s_instance;
+     bool m_replaying {false};
++    int m_traceLines {0};
+ };
+ 
+ MenuTapFeedback *MenuTapFeedback::s_instance = nullptr;
+@@ -624,6 +658,16 @@
+ 
+         QString what;
+         switch (type) {
++        case QEvent::MouseMove:
++            // Krita Nova (patch 147): moves a menu gets, counted, not written
++            if (qobject_cast<QMenu *>(widget)) {
++                QMouseEvent *me = static_cast<QMouseEvent *>(event);
++                if (!isRepeat(event, me->timestamp())) {
++                    ++m_menuMoves;
++                    if (me->buttons()) ++m_menuMovesPressed;
++                }
++            }
++            return false;
+         case QEvent::TabletPress:
+         case QEvent::TabletRelease: {
+             QTabletEvent *te = static_cast<QTabletEvent *>(event);
+@@ -698,6 +742,12 @@
+     void write(const QString &line)
+     {
+         if (m_lines >= MAX_LINES) return;
++        if (m_menuMoves) {
++            const int moves = m_menuMoves, pressed = m_menuMovesPressed;
++            m_menuMoves = m_menuMovesPressed = 0;
++            write(QStringLiteral("(a menu got %1 mouse moves, %2 with a button down)").arg(moves).arg(pressed));
++            if (m_lines >= MAX_LINES) return;
++        }
+         ++m_lines;
+         KisUsageLogger::log(QStringLiteral("[pen] %1 ms %2").arg(m_clock.elapsed()).arg(line));
+         if (m_lines == MAX_LINES) {
+@@ -712,6 +762,8 @@
+     QEvent *m_lastEvent {nullptr};
+     QEvent::Type m_lastType {QEvent::None};
+     ulong m_lastTimestamp {0};
++    int m_menuMoves {0};
++    int m_menuMovesPressed {0};
+ };
+ 
+ PenTapTrace *PenTapTrace::s_instance = nullptr;
