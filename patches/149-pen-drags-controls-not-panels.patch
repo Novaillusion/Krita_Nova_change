@@ -1,0 +1,136 @@
+Krita Nova 149 - Android: a pen drag on a slider moves the slider, not the panel
+
+Dragging a slider (e.g. the Fill tool's Threshold in Tool Options) with the
+pen mostly scrolled the whole panel. Kinetic scrolling takes left-button
+drags on Android, and the pen's drag reaches widgets as a left-button drag
+made from its tablet events, so the scroller took it as soon as the pen
+moved a few pixels.
+
+A pen press on a drag control (spin boxes and slider spin boxes, sliders,
+line edits, angle dials, curves, levels / gradient / colour sliders,
+colour selectors) now takes the kinetic scrolling away from the scroll
+areas around it until the pen is lifted (QScroller::ungrabGesture, then
+grabGesture again with the configured gesture type). A pen drag anywhere
+else (lists, labels, empty space, buttons) scrolls as before; fingers are
+not affected.
+
+diff --git a/libs/ui/KisTouchFriendlyStyle.cpp b/libs/ui/KisTouchFriendlyStyle.cpp
+--- a/libs/ui/KisTouchFriendlyStyle.cpp
++++ b/libs/ui/KisTouchFriendlyStyle.cpp
+@@ -24,6 +24,10 @@
+ #include <QMenu>
+ #include <QTimer>
+ #include <QStyleOptionMenuItem>
++#include <QScroller>
++#include <QAbstractScrollArea>
++#include <KisKineticScroller.h>
++#include <QTabletEvent>
+ 
+ #include <kis_icon_utils.h>
+ #include <klocalizedstring.h>
+@@ -603,6 +607,99 @@
+ 
+ MenuTapFeedback *MenuTapFeedback::s_instance = nullptr;
+ 
++/**
++ * Krita Nova (patch 149): a pen drag on a slider, a spin box, a dial or a
++ * colour selector inside a scrollable panel (Tool Options...) moves the
++ * control, not the panel.
++ *
++ * Kinetic scrolling (KisKineticScroller) takes left-button drags on
++ * Android, and a pen's drag reaches widgets as a left-button drag made
++ * from its tablet events: the scroller took it when the pen moved a few
++ * pixels before the control did. Fingers are not affected.
++ *
++ * A pen press (the tablet press comes before the mouse press made from
++ * it) on such a control takes the kinetic scrolling away from the panels
++ * around it until the pen is lifted. On anything else (lists, labels,
++ * empty space, buttons) a pen drag scrolls as before.
++ */
++class PenDragControls : public QObject
++{
++public:
++    static void install()
++    {
++        if (!s_instance) {
++            s_instance = new PenDragControls(qApp);
++            qApp->installEventFilter(s_instance);
++        }
++    }
++
++protected:
++    bool eventFilter(QObject *watched, QEvent *event) override
++    {
++        const QEvent::Type type = event->type();
++        if (type == QEvent::TabletPress) {
++            QWidget *widget = qobject_cast<QWidget *>(watched);
++            if (!widget || !m_released.isEmpty() || !isDragControl(widget)) return false;
++            // a touch-only scroller does not take the pen's drags anyway
++            if (KisKineticScroller::getConfiguredGestureType() == QScroller::TouchGesture) return false;
++
++            for (QWidget *w = widget->parentWidget(); w; w = w->parentWidget()) {
++                if (QScroller::hasScroller(w) && QScroller::grabbedGesture(w) != Qt::GestureType(0)) {
++                    QScroller *scroller = QScroller::scroller(w);
++                    if (scroller->state() != QScroller::Inactive) continue; // already scrolling
++                    QScroller::ungrabGesture(w);
++                    m_released.append(QPointer<QWidget>(w));
++                }
++                if (w->isWindow()) break;
++            }
++        } else if (type == QEvent::TabletRelease) {
++            if (m_released.isEmpty()) return false;
++            if (static_cast<QTabletEvent *>(event)->buttons() != Qt::NoButton) return false;
++            // after the mouse release made from this tablet release
++            QTimer::singleShot(0, this, [this]() { regrab(); });
++        }
++        return false;
++    }
++
++private:
++    using QObject::QObject;
++
++    static bool isDragControl(QWidget *widget)
++    {
++        static const char *const classes[] = {
++            "QAbstractSpinBox", "QAbstractSlider", "QLineEdit",
++            "KisAngleGauge", "KisCurveWidget", "KisLevelsSlider", "KisHsvColorSlider",
++            "KoColorSlider", "KisGradientSlider", "KisVisualColorSelectorShape",
++            "KisColorSelectorBase", "KisSpinboxColorSelector"
++        };
++        // the control itself or one of its parts (a spin box's line edit...)
++        for (QWidget *w = widget; w && !w->isWindow(); w = w->parentWidget()) {
++            if (qobject_cast<QAbstractScrollArea *>(w)) break;
++            for (const char *name : classes) {
++                if (w->inherits(name)) return true;
++            }
++        }
++        return false;
++    }
++
++    void regrab()
++    {
++        for (const QPointer<QWidget> &w : qAsConst(m_released)) {
++            if (w && QScroller::grabbedGesture(w) != Qt::GestureType(0)) {
++                // grabbedGesture() keeps the old type after an ungrab;
++                // grabbing again makes a new recognizer
++                QScroller::grabGesture(w, KisKineticScroller::getConfiguredGestureType());
++            }
++        }
++        m_released.clear();
++    }
++
++    static PenDragControls *s_instance;
++    QList<QPointer<QWidget>> m_released;
++};
++
++PenDragControls *PenDragControls::s_instance = nullptr;
++
+ } // namespace
+ 
+ KisTouchFriendlyStyle::KisTouchFriendlyStyle(const QString &baseStyleName)
+@@ -680,4 +777,5 @@
+     FloatingDockResizer::install();
+     DialogFramer::install();
+     MenuTapFeedback::install();
++    PenDragControls::install(); // Krita Nova (patch 149)
+ }
