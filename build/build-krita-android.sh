@@ -116,18 +116,10 @@ git -c user.name=krita-local-build -c user.email=krita-local-build@localhost \
 export CI_COMMIT_SHORT_SHA="$(git log --pretty=%h -n 1)"
 
 # ---------------------------------------------------------------------------
-log "2/6  Fetching KDE CI tooling (branch: $DEPS_BRANCH)"
-clone_or_update() {  # url dir [branch]
-    local url="$1" dir="$2" branch="${3:-}"
-    if [ -d "$dir/.git" ]; then
-        git -C "$dir" fetch -q --depth=1 origin ${branch:+"$branch"}
-        git -C "$dir" reset -q --hard FETCH_HEAD
-    else
-        git clone -q --depth=1 ${branch:+-b "$branch"} "$url" "$dir"
-    fi
-}
-clone_or_update https://invent.kde.org/packaging/krita-deps-management.git krita-deps-management "$DEPS_BRANCH"
-clone_or_update https://invent.kde.org/packaging/krita-ci-utilities.git    krita-deps-management/ci-utilities
+log "2/6  Fetching KDE CI tooling and prebuilt libraries"
+# From GitHub: KDE's server can refuse GitHub's machines (see the script)
+python3 -u "$(dirname "${BASH_SOURCE[0]}")/nova_deps.py" --platform "android-$ABI" \
+    --dest krita-deps-management --cache "$WORK/cache/$ABI"
 
 # ---------------------------------------------------------------------------
 log "3/6  Python virtualenv"

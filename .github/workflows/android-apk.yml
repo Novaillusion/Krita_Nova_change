@@ -140,6 +140,7 @@ jobs:
           KRITA_ANDROID_ABI: ${{ env.ABI }}
           KRITA_BUILD_TYPE: ${{ env.BUILD_TYPE }}
           KRITA_SRC: ${{ env.WORK }}/src
+          GITHUB_TOKEN: ${{ github.token }}
           OUT: ${{ github.workspace }}/out
         run: bash "$WORK/src/packaging/android/local-build/build-krita-android.sh"
 

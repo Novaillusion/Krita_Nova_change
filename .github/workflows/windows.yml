@@ -129,10 +129,12 @@ jobs:
           echo "CI_COMMIT_SHORT_SHA=$(git rev-parse --short HEAD)" >> "$GITHUB_ENV"
 
       - name: Fetch KDE CI tooling + Python env
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
         working-directory: ${{ env.SRC }}
         run: |
-          git clone -q --depth=1 -b master https://invent.kde.org/packaging/krita-deps-management.git
-          git clone -q --depth=1 https://invent.kde.org/packaging/krita-ci-utilities.git krita-deps-management/ci-utilities
+          # from GitHub, KDE's server can refuse GitHub's machines (see the script)
+          python -u "$env:GITHUB_WORKSPACE\build\nova_deps.py" --platform windows --dest krita-deps-management --cache C:\kcache\artifacts
           python -m venv venv --upgrade-deps
           . venv\Scripts\Activate.ps1
           pip install -q -r krita-deps-management/requirements.txt
