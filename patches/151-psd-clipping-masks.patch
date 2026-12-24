@@ -1,0 +1,565 @@
+Krita Nova 151 - PSD: clipping masks are read and written
+
+The PSD import ignored the clipping flag of layers and the export always
+wrote 0, so clipping masks were lost both ways. Photoshop clips a layer to
+the one layer or group under it; Krita's "Inherit Alpha" clips it to
+everything under it in its group.
+
+Import: clipped layers get "Inherit Alpha". When their base is not at the
+bottom of its group (or has a layer style, or the group is pass-through),
+the base and its clipped layers go into a group "Clipping Group (base)",
+which takes the base's opacity, blending mode, visibility and style.
+
+Export:
+- "Inherit Alpha" over a single visible layer or group at the bottom of
+  its group: PSD's clipping flag, exactly the same;
+- a group named "Clipping Group..." (from the import or from Quick Clipping
+  Group) with a plain base: the base and its clipped layers, without the
+  group, as Photoshop has it. Other groups stay groups, with clipping
+  masks inside;
+- "Inherit Alpha" over several layers, which PSD cannot say: a layer mask
+  with their joined alpha, so it looks the same and keeps all its pixels;
+- over an opaque image background nothing is clipped, as in Krita.
+
+TIFF files with Photoshop layers are written as before.
+
+diff --git a/libs/psd/psd_layer_section.cpp b/libs/psd/psd_layer_section.cpp
+--- a/libs/psd/psd_layer_section.cpp
++++ b/libs/psd/psd_layer_section.cpp
+@@ -11,6 +11,7 @@
+ 
+ #include <KoColor.h>
+ #include <KoColorSpace.h>
++#include <KoCompositeOpRegistry.h>
+ 
+ #include <kis_debug.h>
+ #include <kis_effect_mask.h>
+@@ -415,8 +416,186 @@
+     enum Type { RASTER_LAYER, FOLDER_OPEN, FOLDER_CLOSED, SECTION_DIVIDER };
+ 
+     Type type;
++
++    // Krita Nova (patch 151): clipping masks
++    bool clipped {false};       ///< clipped to the layer under it (PSD's own clipping flag)
++    bool maskToBelow {false};   ///< inherits alpha, but PSD's flag cannot express it: write a mask
++    KisNodeSP clippingGroup;    ///< the node is the base of this group, which is not written
+ };
+ 
++namespace {
++
++/**
++ * Krita Nova (patch 151): Photoshop clips a layer to the one layer (or group)
++ * under it, Krita's "Inherit Alpha" clips it to everything under it in its
++ * group. The usual Krita equivalent of a clipping mask is a group with the
++ * base at the bottom and "Inherit Alpha" on the layers over it; Quick
++ * Clipping Group makes one, and so does the PSD import.
++ */
++
++KisLayer *nextLayer(KisNodeSP node)
++{
++    for (KisNodeSP it = node->nextSibling(); it; it = it->nextSibling()) {
++        if (KisLayer *layer = qobject_cast<KisLayer*>(it.data())) return layer;
++    }
++    return nullptr;
++}
++
++/// a clipping group that was only made to hold a clipping mask (told by its
++/// name): written as the bare base and its clipped layers, without the group
++bool isBareClippingGroup(KisNodeSP node)
++{
++    KisGroupLayer *group = qobject_cast<KisGroupLayer*>(node.data());
++    if (!group || group->passThroughMode() || group->alphaChannelDisabled() ||
++        !group->effectMasks().isEmpty()) {
++        return false;
++    }
++
++    const QString name = group->name();
++    if (!name.startsWith(QLatin1String("Clipping Group")) &&
++        !name.startsWith(i18nc("default name for a clipping group layer", "Clipping Group"))) {
++        return false;
++    }
++
++    // a layer clipped to the whole group needs the group
++    KisLayer *over = nextLayer(node);
++    if (over && over->alphaChannelDisabled()) return false;
++
++    KisLayer *base = nullptr;
++    int numClipped = 0;
++    for (KisNodeSP child = group->firstChild(); child; child = child->nextSibling()) {
++        KisLayer *layer = qobject_cast<KisLayer*>(child.data());
++        if (!layer) continue;
++
++        if (!base) {
++            base = layer;
++        } else if (layer->alphaChannelDisabled()) {
++            numClipped++;
++        } else {
++            return false;
++        }
++    }
++    if (!base || !numClipped) return false;
++
++    // the base gets the group's opacity, blending mode, visibility and style
++    const KisGroupLayer *baseGroup = qobject_cast<KisGroupLayer*>(base);
++    return !base->alphaChannelDisabled() && base->visible() &&
++        base->opacity() == OPACITY_OPAQUE_U8 && base->compositeOpId() == COMPOSITE_OVER &&
++        !(baseGroup && baseGroup->passThroughMode()) &&
++        !(base->layerStyle() && group->layerStyle());
++}
++
++void collectVisibleLayers(KisNodeSP node, QList<KisNodeSP> &layers)
++{
++    KisLayer *layer = qobject_cast<KisLayer*>(node.data());
++    if (!layer || !layer->visible() || layer->alphaChannelDisabled()) return;
++
++    KisGroupLayer *group = qobject_cast<KisGroupLayer*>(layer);
++    if (group && group->passThroughMode()) {
++        for (KisNodeSP child = group->lastChild(); child; child = child->prevSibling()) {
++            collectVisibleLayers(child, layers);
++        }
++    } else {
++        layers << node;
++    }
++}
++
++/// the layers whose alpha a node with "Inherit Alpha" gets
++QList<KisNodeSP> layersBelow(KisNodeSP node, bool *hasImageBackground)
++{
++    QList<KisNodeSP> layers;
++    *hasImageBackground = false;
++
++    while (node) {
++        for (KisNodeSP it = node->prevSibling(); it; it = it->prevSibling()) {
++            collectVisibleLayers(it, layers);
++        }
++
++        KisGroupLayer *parent = qobject_cast<KisGroupLayer*>(node->parent().data());
++        if (!parent) break;
++
++        if (!parent->parent()) {
++            *hasImageBackground = parent->defaultProjectionColor().opacityU8() != OPACITY_TRANSPARENT_U8;
++            break;
++        }
++        if (!parent->passThroughMode()) break;
++        node = KisNodeSP(parent);
++    }
++    return layers;
++}
++
++/**
++ * A transparency mask with the alpha of the layers below \p node, multiplied
++ * by \p existingMask if there is one. The layer keeps all its pixels, unlike
++ * when cropping it. Null when nothing of the layer would be hidden.
++ */
++KisNodeSP createInheritedAlphaMask(KisNodeSP node, KisNodeSP existingMask)
++{
++    KisLayer *layer = qobject_cast<KisLayer*>(node.data());
++    if (!layer || !layer->image()) return KisNodeSP();
++
++    bool hasImageBackground = false;
++    const QList<KisNodeSP> below = layersBelow(node, &hasImageBackground);
++    if (hasImageBackground || below.isEmpty()) return KisNodeSP();
++
++    const QRect imageRect = layer->image()->bounds();
++
++    KisPaintDeviceSP united = new KisPaintDevice(layer->image()->colorSpace());
++    {
++        KisPainter gc(united);
++        for (int i = below.size() - 1; i >= 0; i--) {
++            KisPaintDeviceSP device = below[i]->projection();
++            if (!device) continue;
++            const QRect rc = device->exactBounds() & imageRect;
++            if (rc.isEmpty()) continue;
++            gc.setOpacityU8(below[i]->opacity());
++            gc.bitBlt(rc.topLeft(), device, rc);
++        }
++    }
++
++    KisTransparencyMaskSP mask = new KisTransparencyMask(layer->image(), i18n("Transparency Mask"));
++    mask->initSelection(KisLayerSP(layer));
++    KisPaintDeviceSP maskDevice = mask->paintDevice();
++    maskDevice->clear();
++    maskDevice->setDefaultPixel(KoColor(Qt::transparent, maskDevice->colorSpace()));
++    KIS_SAFE_ASSERT_RECOVER_RETURN_VALUE(maskDevice->pixelSize() == 1, KisNodeSP());
++
++    const QRect contentRect = layer->projection() ? layer->projection()->exactBounds() & imageRect : imageRect;
++    const KoColorSpace *cs = united->colorSpace();
++    QByteArray pixels(imageRect.width() * int(cs->pixelSize()), 0);
++    QByteArray alpha(imageRect.width(), 0);
++    QByteArray existing(imageRect.width(), 0);
++    bool hidesSomething = false;
++
++    for (int y = imageRect.top(); y <= imageRect.bottom(); y++) {
++        const QRect row(imageRect.left(), y, imageRect.width(), 1);
++        united->readBytes(reinterpret_cast<quint8*>(pixels.data()), row);
++        quint8 *alphaPtr = reinterpret_cast<quint8*>(alpha.data());
++        cs->copyOpacityU8(reinterpret_cast<quint8*>(pixels.data()), alphaPtr, row.width());
++
++        if (!hidesSomething && y >= contentRect.top() && y <= contentRect.bottom()) {
++            for (int x = contentRect.left(); x <= contentRect.right(); x++) {
++                if (alphaPtr[x - row.left()] != OPACITY_OPAQUE_U8) {
++                    hidesSomething = true;
++                    break;
++                }
++            }
++        }
++
++        if (existingMask) {
++            existingMask->paintDevice()->readBytes(reinterpret_cast<quint8*>(existing.data()), row);
++            for (int x = 0; x < row.width(); x++) {
++                alphaPtr[x] = quint8((int(alphaPtr[x]) * quint8(existing.at(x)) + 127) / 255);
++            }
++        }
++        maskDevice->writeBytes(alphaPtr, row);
++    }
++
++    return hidesSomething ? KisNodeSP(mask) : KisNodeSP();
++}
++
++} // namespace
++
+ void addBackgroundIfNeeded(KisNodeSP root, QList<FlattenedNode> &nodes)
+ {
+     KisGroupLayer *group = dynamic_cast<KisGroupLayer *>(root.data());
+@@ -486,63 +665,77 @@
+     }
+ }
+ 
+-void flattenNodes(KisNodeSP node, QList<FlattenedNode> &nodes)
+-{
+-    KisNodeSP child = node->firstChild();
+-    while (child) {
+-        const bool isLayer = child->inherits("KisLayer");
+-        const bool isGroupLayer = child->inherits("KisGroupLayer");
+-        const KisShapeLayer *shapeLayer = qobject_cast<KisShapeLayer*>(child.data());
++void flattenNodes(KisNodeSP node, QList<FlattenedNode> &nodes, bool writeClipping);
+ 
+-        if (isGroupLayer) {
+-            {
+-                FlattenedNode item;
+-                item.node = child;
+-                item.type = FlattenedNode::SECTION_DIVIDER;
+-                nodes << item;
+-            }
++/// \p clipping has the clipping fields for the node (or for the folder made of it)
++void flattenLayer(KisNodeSP child, QList<FlattenedNode> &nodes, bool writeClipping, const FlattenedNode &clipping)
++{
++    const bool isLayer = child->inherits("KisLayer");
++    const bool isGroupLayer = child->inherits("KisGroupLayer");
++    const KisShapeLayer *shapeLayer = qobject_cast<KisShapeLayer*>(child.data());
++
++    FlattenedNode item = clipping;
++    item.node = child;
++
++    FlattenedNode divider;
++    divider.node = child;
++    divider.type = FlattenedNode::SECTION_DIVIDER;
++
++    if (isGroupLayer) {
++        nodes << divider;
++        flattenNodes(child, nodes, writeClipping);
++        item.type = child->collapsed() ? FlattenedNode::FOLDER_CLOSED : FlattenedNode::FOLDER_OPEN;
++        nodes << item;
++    } else if (shapeLayer && shapeLayer->shapes().size() > 1) {
++        nodes << divider;
++        flattenShapes(shapeLayer, shapeLayer->shapes(), nodes);
++        item.type = FlattenedNode::FOLDER_CLOSED;
++        nodes << item;
++    } else if (isLayer) {
++        item.type = FlattenedNode::RASTER_LAYER;
++        nodes << item;
++    }
++}
+ 
+-            flattenNodes(child, nodes);
++void flattenNodes(KisNodeSP node, QList<FlattenedNode> &nodes, bool writeClipping)
++{
++    // the layer that a clipped one written next would be clipped to
++    KisNodeSP lastUnclipped;
+ 
+-            {
+-                FlattenedNode item;
+-                item.node = child;
+-                if (child->collapsed()) {
+-                    item.type = FlattenedNode::FOLDER_CLOSED;
+-                } else {
+-                    item.type = FlattenedNode::FOLDER_OPEN;
+-                }
+-                nodes << item;
++    for (KisNodeSP child = node->firstChild(); child; child = child->nextSibling()) {
++        const KisLayer *layer = qobject_cast<KisLayer*>(child.data());
++        if (!layer) continue;
++
++        FlattenedNode clipping;
++
++        if (writeClipping && isBareClippingGroup(child)) {
++            clipping.clippingGroup = child;
++            for (KisNodeSP it = child->firstChild(); it; it = it->nextSibling()) {
++                if (!it->inherits("KisLayer")) continue;
++                flattenLayer(it, nodes, writeClipping, clipping);
++                clipping.clippingGroup = KisNodeSP();
++                clipping.clipped = true;
+             }
+-        } else if (shapeLayer) {
+-            if (shapeLayer->shapes().size() > 1) {
+-                {
+-                    FlattenedNode item;
+-                    item.node = child;
+-                    item.type = FlattenedNode::SECTION_DIVIDER;
+-                    nodes << item;
+-                }
+-                flattenShapes(shapeLayer, shapeLayer->shapes(), nodes);
+-                {
+-                    FlattenedNode item;
+-                    item.node = child;
+-                    item.type = FlattenedNode::FOLDER_CLOSED;
+-                    nodes << item;
+-                }
++            lastUnclipped = child;
++            continue;
++        }
++
++        if (writeClipping && layer->alphaChannelDisabled()) {
++            bool hasImageBackground = false;
++            const QList<KisNodeSP> below = layersBelow(child, &hasImageBackground);
++
++            if (!hasImageBackground && lastUnclipped &&
++                (below.isEmpty() || (below.size() == 1 && below.first() == lastUnclipped))) {
++                clipping.clipped = true;
+             } else {
+-                FlattenedNode item;
+-                item.node = child;
+-                item.type = FlattenedNode::RASTER_LAYER;
+-                nodes << item;
++                clipping.maskToBelow = !hasImageBackground && !below.isEmpty();
+             }
+-        } else if (isLayer) {
+-            FlattenedNode item;
+-            item.node = child;
+-            item.type = FlattenedNode::RASTER_LAYER;
+-            nodes << item;
+         }
+ 
+-        child = child->nextSibling();
++        if (!clipping.clipped) {
++            lastUnclipped = child;
++        }
++        flattenLayer(child, nodes, writeClipping, clipping);
+     }
+ }
+ 
+@@ -640,7 +833,7 @@
+     // Build the whole layer structure
+     QList<FlattenedNode> nodes;
+     addBackgroundIfNeeded(rootLayer, nodes);
+-    flattenNodes(rootLayer, nodes);
++    flattenNodes(rootLayer, nodes, true);
+ 
+     if (nodes.isEmpty()) {
+         throw KisAslWriterUtils::ASLWriteException("Could not find paint layers to save");
+@@ -671,15 +864,19 @@
+                 KisNodeSP onlyTransparencyMask = findOnlyTransparencyMask(node, item.type);
+                 QRect maskRect = onlyTransparencyMask ? onlyTransparencyMask->paintDevice()->exactBounds() : QRect();
+ 
+-                const bool nodeVisible = node->visible();
++                // Krita Nova (patch 151): the base of a clipping group that is
++                // not written stands for the whole group
++                KisNodeSP propertiesNode = item.clippingGroup ? item.clippingGroup : node;
++
++                const bool nodeVisible = propertiesNode->visible();
+                 const bool nodeLocked = node->userLocked();
+                 const KoColorSpace *colorSpace = node->colorSpace();
+-                const quint8 nodeOpacity = node->opacity();
+-                const quint8 nodeClipping = 0;
++                const quint8 nodeOpacity = propertiesNode->opacity();
++                const quint8 nodeClipping = item.clipped ? 1 : 0;
+                 const int nodeLabelColor = node->colorLabelIndex();
+                 const KisPaintLayer *paintLayer = qobject_cast<KisPaintLayer *>(node.data());
+                 const bool alphaLocked = (paintLayer && paintLayer->alphaLocked());
+-                const QString nodeCompositeOp = node->compositeOpId();
++                const QString nodeCompositeOp = propertiesNode->compositeOpId();
+ 
+                 const KisGroupLayer *groupLayer = qobject_cast<KisGroupLayer *>(node.data());
+                 const bool nodeIsPassThrough = groupLayer && groupLayer->passThroughMode();
+@@ -849,6 +1046,9 @@
+                 }
+ 
+                 QDomDocument stylesXmlDoc = fetchLayerStyleXmlData(node);
++                if (stylesXmlDoc.isNull() && item.clippingGroup) {
++                    stylesXmlDoc = fetchLayerStyleXmlData(item.clippingGroup);
++                }
+ 
+                 if (mergedPatternsXmlDoc.isNull() && !stylesXmlDoc.isNull()) {
+                     mergedPatternsXmlDoc = stylesXmlDoc;
+@@ -921,6 +1121,17 @@
+                                                                               : psd_closed_folder;
+                 }
+ 
++                if (item.maskToBelow) {
++                    KisNodeSP mask = createInheritedAlphaMask(node, onlyTransparencyMask);
++                    if (mask) {
++                        onlyTransparencyMask = mask;
++                        maskRect = mask->paintDevice()->exactBounds();
++                        if (maskRect.isEmpty()) {
++                            maskRect = QRect(0, 0, 1, 1); // everything is hidden
++                        }
++                    }
++                }
++
+                 // === no access to node anymore
+ 
+                 QRect layerRect;
+@@ -1034,7 +1245,7 @@
+     // Build the whole layer structure
+     QList<FlattenedNode> nodes;
+     addBackgroundIfNeeded(rootLayer, nodes);
+-    flattenNodes(rootLayer, nodes);
++    flattenNodes(rootLayer, nodes, false);
+ 
+     if (nodes.isEmpty()) {
+         throw KisAslWriterUtils::ASLWriteException("Could not find paint layers to save");
+diff --git a/plugins/impex/psd/psd_loader.cpp b/plugins/impex/psd/psd_loader.cpp
+--- a/plugins/impex/psd/psd_loader.cpp
++++ b/plugins/impex/psd/psd_loader.cpp
+@@ -8,6 +8,7 @@
+ #include <QApplication>
+ 
+ #include <QStack>
++#include <QSet>
+ #include <QMessageBox>
+ 
+ #include <KoColorSpace.h>
+@@ -56,6 +57,101 @@
+ #include "psd_image_data.h"
+ #include "KisEmbeddedResourceStorageProxy.h"
+ #include "KisImageBarrierLock.h"
++
++namespace {
++
++typedef QPair<QDomDocument, KisLayerSP> LayerStyleMapping;
++
++/**
++ * Krita Nova (patch 151): makes Krita's equivalent of PSD's clipping masks.
++ *
++ * PSD clips a layer to the nearest unclipped layer under it, "Inherit Alpha"
++ * clips it to everything under it in its group. When the base is already at
++ * the bottom of its group, "Inherit Alpha" alone is the same. Otherwise the
++ * base and its clipped layers go into a new group, which takes the base's
++ * opacity, blending mode, visibility and layer style, as those apply to the
++ * whole clipping mask in Photoshop. The export (PSDLayerMaskSection) turns
++ * both back into PSD clipping masks; it knows the group by its name.
++ */
++void convertClippingMasks(KisImageSP image, KisNodeSP parent,
++                          const QSet<KisNode*> &clippedLayers,
++                          QVector<LayerStyleMapping> &styles)
++{
++    QVector<KisLayerSP> layers;
++    for (KisNodeSP it = parent->firstChild(); it; it = it->nextSibling()) {
++        if (KisLayer *layer = qobject_cast<KisLayer*>(it.data())) {
++            layers << KisLayerSP(layer);
++        }
++    }
++
++    Q_FOREACH (KisLayerSP layer, layers) {
++        if (qobject_cast<KisGroupLayer*>(layer.data())) {
++            convertClippingMasks(image, layer, clippedLayers, styles);
++        }
++    }
++
++    const KisGroupLayer *parentGroup = qobject_cast<KisGroupLayer*>(parent.data());
++    const bool parentIsIsolated = parentGroup && !parentGroup->passThroughMode();
++
++    // PSD isolates the groups that take part in a clipping mask
++    auto isolate = [] (KisLayerSP layer) {
++        KisGroupLayer *group = qobject_cast<KisGroupLayer*>(layer.data());
++        if (group && group->passThroughMode()) {
++            group->setPassThroughMode(false);
++        }
++    };
++
++    int i = 0;
++    while (i < layers.size()) {
++        KisLayerSP base = layers[i];
++        int end = i + 1;
++        while (end < layers.size() && clippedLayers.contains(layers[end].data())) end++;
++
++        // a clipped layer with nothing under it is not clipped
++        const bool hasClippedLayers = end > i + 1;
++
++        if (hasClippedLayers) {
++            auto styleIt = std::find_if(styles.begin(), styles.end(),
++                                        [base] (const LayerStyleMapping &m) { return m.second == base; });
++
++            isolate(base);
++
++            if (i > 0 || !parentIsIsolated || styleIt != styles.end()) {
++                const QString name =
++                    QString("%1 (%2)").arg(i18nc("default name for a clipping group layer", "Clipping Group"),
++                                           base->name());
++                KisGroupLayerSP group = new KisGroupLayer(image, name, base->opacity());
++                group->setCompositeOpId(base->compositeOpId());
++                group->setVisible(base->visible());
++                group->setColorLabelIndex(base->colorLabelIndex());
++
++                base->setOpacity(OPACITY_OPAQUE_U8);
++                base->setCompositeOpId(COMPOSITE_OVER);
++                base->setVisible(true);
++
++                if (styleIt != styles.end()) {
++                    styleIt->second = group;
++                }
++
++                image->addNode(group, parent, KisNodeSP(base));
++                KisNodeSP above;
++                for (int j = i; j < end; j++) {
++                    image->moveNode(layers[j], group, above);
++                    above = layers[j];
++                }
++            }
++
++            for (int j = i + 1; j < end; j++) {
++                isolate(layers[j]);
++                layers[j]->disableAlphaChannel(true);
++            }
++        }
++
++        i = end;
++    }
++}
++
++} // namespace
+ #include "KisImportUserFeedbackInterface.h"
+ 
+ 
+@@ -242,8 +338,8 @@
+      */
+     KisNodeSP lastAddedLayer;
+ 
+-    typedef QPair<QDomDocument, KisLayerSP> LayerStyleMapping;
+     QVector<LayerStyleMapping> allStylesXml;
++    QSet<KisNode*> clippedLayers; // Krita Nova (patch 151)
+     using namespace std::placeholders;
+ 
+     bool convertTextToShape = true;
+@@ -613,9 +709,21 @@
+             }
+         }
+ 
++        // a group's flag is in the record of its folder, not of its divider
++        const bool isGroupDivider =
++            layerRecord->infoBlocks.keys.contains("lsct") &&
++            layerRecord->infoBlocks.sectionDividerType == psd_bounding_divider;
++        if (layerRecord->clipping && !isGroupDivider) {
++            clippedLayers.insert(newLayer.data());
++        }
++
+         lastAddedLayer = newLayer;
+     }
+ 
++    if (!clippedLayers.isEmpty()) {
++        convertClippingMasks(m_image, m_image->rootLayer(), clippedLayers, allStylesXml);
++    }
++
+     if (!allStylesXml.isEmpty()) {
+         Q_FOREACH (const LayerStyleMapping &mapping, allStylesXml) {
+ 
