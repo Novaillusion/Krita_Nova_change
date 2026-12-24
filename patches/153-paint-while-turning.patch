@@ -1,0 +1,277 @@
+Krita Nova 153 - Manual rotation: painting goes on while the tip turns
+
+With the "Manual" sensor of the Rotation option (patch 150) the stroke
+stopped while the pen stood still and the tip turned. Now dabs are painted
+at the pen's position, about one per degree. While the pen moves the lines
+turn the tip as before, without extra dabs; airbrush presets paint on
+their own. With the Stabilizer the angle is no longer averaged.
+
+New setting "Paint while turning" in the Manual sensor's options, saved in
+the preset, on by default (also for presets made before).
+
+diff --git a/libs/ui/tool/kis_tool_freehand_helper.h b/libs/ui/tool/kis_tool_freehand_helper.h
+--- a/libs/ui/tool/kis_tool_freehand_helper.h
++++ b/libs/ui/tool/kis_tool_freehand_helper.h
+@@ -45,6 +45,13 @@
+ 
+     bool isRunning() const;
+ 
++    /**
++     * Krita Nova (patch 153): goes on painting while the brush tip is turned
++     * with the "Manual" sensor and the pen stands still: dabs at the last
++     * position, one for about every degree. Called when the angle changes.
++     */
++    void novaPaintTurningTip();
++
+     void cursorMoved(const QPointF &cursorPos);
+ 
+     /**
+diff --git a/libs/ui/tool/kis_tool_freehand_helper.cpp b/libs/ui/tool/kis_tool_freehand_helper.cpp
+--- a/libs/ui/tool/kis_tool_freehand_helper.cpp
++++ b/libs/ui/tool/kis_tool_freehand_helper.cpp
+@@ -77,6 +77,13 @@
+     KisStrokeId strokeId;
+ 
+     KisPaintInformation previousPaintInformation;
++
++    // Krita Nova (patch 153): where and at which manual angle (degrees) the
++    // turning tip was painted last
++    QPointF turningTipPos;
++    qreal turningTipAngle {0.0};
++    QTimer turningTipTimer;
++
+     // Used only by basic, weighted and pixel smoothing.
+     KisPaintInformation olderPaintInformation;
+     // Used only by pixel smoothing.
+@@ -152,6 +159,8 @@
+     m_d->strokeTimeoutTimer.setSingleShot(true);
+     connect(&m_d->strokeTimeoutTimer, SIGNAL(timeout()), SLOT(finishStroke()));
+     connect(&m_d->airbrushingTimer, SIGNAL(timeout()), SLOT(doAirbrushing()));
++    m_d->turningTipTimer.setSingleShot(true);
++    connect(&m_d->turningTipTimer, &QTimer::timeout, this, &KisToolFreehandHelper::novaPaintTurningTip);
+     connect(&m_d->stabilizerPollTimer, SIGNAL(timeout()), SLOT(stabilizerPollAndPaint()));
+     connect(m_d->smoothingOptions.data(), SIGNAL(sigSmoothingTypeChanged()), SLOT(slotSmoothingTypeChanged()));
+ 
+@@ -316,6 +325,8 @@
+     m_d->hasPaintAtLeastOnce = false;
+ 
+     m_d->previousPaintInformation = pi;
++    m_d->turningTipPos = pi.pos();
++    m_d->turningTipAngle = pi.novaManualRotation();
+ 
+     m_d->resources = new KisResourcesSnapshot(image,
+                                               currentNode,
+@@ -832,7 +843,6 @@
+     result.setCanvasRotation(lastPaintInfo.canvasRotation());
+     result.setCanvasMirroredH(lastPaintInfo.canvasMirroredH());
+     result.setCanvasMirroredV(lastPaintInfo.canvasMirroredV());
+-    result.setNovaManualRotation(KisNovaManualRotation::instance()->angle());
+ 
+     if (queue.size() > 1) {
+         QQueue<KisPaintInformation>::const_iterator it = queue.constBegin();
+@@ -861,6 +871,9 @@
+         }
+     }
+ 
++    // Krita Nova (patch 153): not averaged, the turning would lag behind
++    result.setNovaManualRotation(KisNovaManualRotation::instance()->angle());
++
+     return result;
+ }
+ 
+@@ -979,6 +992,54 @@
+     
+ }
+ 
++void KisToolFreehandHelper::novaPaintTurningTip()
++{
++    if (!KisNovaManualRotation::instance()->paintsWhileTurning()) return;
++
++    // an airbrush paints on its own while the pen stands still
++    if (!isRunning() || m_d->strokeInfos.isEmpty() || m_d->airbrushingTimer.isActive()) return;
++
++    const QPointF pos = m_d->previousPaintInformation.pos();
++    const qreal angle = KisNovaManualRotation::instance()->angle();
++
++    KisPaintOpPresetSP preset = m_d->resources->currentPaintOpPreset();
++    const qreal brushSize = preset && preset->settings() ? preset->settings()->paintOpSize() : 0.0;
++
++    if (kisDistance(pos, m_d->turningTipPos) > qMax(2.0, 0.1 * brushSize)) {
++        // the lines painted on the way have turned the tip already
++        m_d->turningTipPos = pos;
++        m_d->turningTipAngle = m_d->previousPaintInformation.novaManualRotation();
++
++        // probably still moving: then the next line turns it further; look
++        // again soon in case the pen has just stopped
++        const int movingInterval = 40; // ms
++        if (elapsedStrokeTime() - m_d->previousPaintInformation.currentTime() < movingInterval) {
++            if (qAbs(angle - m_d->turningTipAngle) >= 0.5) {
++                m_d->turningTipTimer.start(movingInterval);
++            }
++            return;
++        }
++    }
++
++    const qreal delta = angle - m_d->turningTipAngle;
++    if (qAbs(delta) < 0.5) return; // small steps add up
++
++    // the smoothed end of the line before is painted with the old angle
++    finishStroke();
++
++    const int numDabs = qBound(1, qCeil(qAbs(delta)), 180);
++    for (int i = 1; i <= numDabs; i++) {
++        KisPaintInformation pi = m_d->previousPaintInformation;
++        pi.setNovaManualRotation(m_d->turningTipAngle + delta * i / numDabs);
++        paintAt(pi);
++    }
++
++    m_d->turningTipPos = pos;
++    m_d->turningTipAngle = angle;
++    // the next line starts at the new angle
++    m_d->previousPaintInformation.setNovaManualRotation(angle);
++}
++
+ void KisToolFreehandHelper::doAirbrushing()
+ {
+     // Check that the stroke hasn't ended.
+diff --git a/libs/ui/tool/kis_tool_freehand.cc b/libs/ui/tool/kis_tool_freehand.cc
+--- a/libs/ui/tool/kis_tool_freehand.cc
++++ b/libs/ui/tool/kis_tool_freehand.cc
+@@ -368,6 +368,7 @@
+ {
+     // the pen may be standing still, no move event will update the outline
+     if (mode() == KisTool::PAINT_MODE) {
++        m_helper->novaPaintTurningTip(); // Krita Nova (patch 153)
+         explicitUpdateOutline();
+     }
+ }
+diff --git a/libs/ui/tool/KisNovaManualRotation.h b/libs/ui/tool/KisNovaManualRotation.h
+--- a/libs/ui/tool/KisNovaManualRotation.h
++++ b/libs/ui/tool/KisNovaManualRotation.h
+@@ -41,6 +41,9 @@
+     /// the angles are kept per preset
+     void setPreset(KisPaintOpPresetSP preset);
+ 
++    /// patch 153: go on painting while the tip turns and the pen stands still
++    bool paintsWhileTurning() const;
++
+     void resetAngle();
+ 
+     void beginStroke(KisPaintOpPresetSP preset);
+@@ -73,6 +76,7 @@
+     qreal m_holdDelay {0.5};  // seconds
+     qreal m_speed {20.0};     // degrees per second
+     bool m_resetEachStroke {false};
++    bool m_paintWhileTurning {true};
+ 
+     QSet<int> m_heldKeys;     // pressed during a stroke, not yet released
+     int m_turningKey {0};
+diff --git a/libs/ui/tool/KisNovaManualRotation.cpp b/libs/ui/tool/KisNovaManualRotation.cpp
+--- a/libs/ui/tool/KisNovaManualRotation.cpp
++++ b/libs/ui/tool/KisNovaManualRotation.cpp
+@@ -86,6 +86,11 @@
+     m_presetName = preset ? preset->name() : QString();
+ }
+ 
++bool KisNovaManualRotation::paintsWhileTurning() const
++{
++    return m_strokeActive && m_paintWhileTurning;
++}
++
+ void KisNovaManualRotation::resetAngle()
+ {
+     if (qFuzzyIsNull(angle())) return;
+@@ -107,6 +112,7 @@
+     m_holdDelay = readNumber(e, "holdDelay", 0.5, 0.0, 10.0);
+     m_speed = readNumber(e, "turnSpeed", 20.0, 0.1, 3600.0);
+     m_resetEachStroke = e.attribute("resetEachStroke", "0").toInt();
++    m_paintWhileTurning = e.attribute("paintWhileTurning", "1").toInt();
+     return true;
+ }
+ 
+diff --git a/plugins/paintops/libpaintop/KisSensorData.h b/plugins/paintops/libpaintop/KisSensorData.h
+--- a/plugins/paintops/libpaintop/KisSensorData.h
++++ b/plugins/paintops/libpaintop/KisSensorData.h
+@@ -90,7 +90,8 @@
+                 qFuzzyCompare(lhs.angleStep, rhs.angleStep) &&
+                 qFuzzyCompare(lhs.holdDelay, rhs.holdDelay) &&
+                 qFuzzyCompare(lhs.turnSpeed, rhs.turnSpeed) &&
+-                lhs.resetEachStroke == rhs.resetEachStroke;
++                lhs.resetEachStroke == rhs.resetEachStroke &&
++                lhs.paintWhileTurning == rhs.paintWhileTurning;
+     }
+ 
+     void write(QDomDocument& doc, QDomElement &e) const override;
+@@ -101,6 +102,7 @@
+     qreal holdDelay = 0.5; // seconds before a held key turns continuously
+     qreal turnSpeed = 20.0; // degrees per second
+     bool resetEachStroke = false;
++    bool paintWhileTurning = true; // also when the pen stands still
+ };
+ 
+ #endif // KISSENSORDATA_H
+diff --git a/plugins/paintops/libpaintop/KisSensorData.cpp b/plugins/paintops/libpaintop/KisSensorData.cpp
+--- a/plugins/paintops/libpaintop/KisSensorData.cpp
++++ b/plugins/paintops/libpaintop/KisSensorData.cpp
+@@ -153,6 +153,7 @@
+     e.setAttribute("holdDelay", holdDelay);
+     e.setAttribute("turnSpeed", turnSpeed);
+     e.setAttribute("resetEachStroke", int(resetEachStroke));
++    e.setAttribute("paintWhileTurning", int(paintWhileTurning));
+ }
+ 
+ void KisManualRotationSensorData::read(const QDomElement &e)
+@@ -172,6 +173,9 @@
+     if (e.hasAttribute("resetEachStroke")) {
+         resetEachStroke = e.attribute("resetEachStroke").toInt();
+     }
++    if (e.hasAttribute("paintWhileTurning")) {
++        paintWhileTurning = e.attribute("paintWhileTurning").toInt();
++    }
+ }
+ 
+ void KisManualRotationSensorData::reset()
+diff --git a/plugins/paintops/libpaintop/KisManualRotationSensorModel.h b/plugins/paintops/libpaintop/KisManualRotationSensorModel.h
+--- a/plugins/paintops/libpaintop/KisManualRotationSensorModel.h
++++ b/plugins/paintops/libpaintop/KisManualRotationSensorModel.h
+@@ -28,6 +28,7 @@
+     LAGER_QT_CURSOR(qreal, holdDelay);
+     LAGER_QT_CURSOR(qreal, turnSpeed);
+     LAGER_QT_CURSOR(bool, resetEachStroke);
++    LAGER_QT_CURSOR(bool, paintWhileTurning);
+ };
+ 
+ #endif // KISMANUALROTATIONSENSORMODEL_H
+diff --git a/plugins/paintops/libpaintop/KisManualRotationSensorModel.cpp b/plugins/paintops/libpaintop/KisManualRotationSensorModel.cpp
+--- a/plugins/paintops/libpaintop/KisManualRotationSensorModel.cpp
++++ b/plugins/paintops/libpaintop/KisManualRotationSensorModel.cpp
+@@ -12,6 +12,7 @@
+     , LAGER_QT(holdDelay) {m_data[&KisManualRotationSensorData::holdDelay]}
+     , LAGER_QT(turnSpeed) {m_data[&KisManualRotationSensorData::turnSpeed]}
+     , LAGER_QT(resetEachStroke) {m_data[&KisManualRotationSensorData::resetEachStroke]}
++    , LAGER_QT(paintWhileTurning) {m_data[&KisManualRotationSensorData::paintWhileTurning]}
+ {
+ }
+ 
+diff --git a/plugins/paintops/libpaintop/KisDynamicSensorFactoryManualRotation.cpp b/plugins/paintops/libpaintop/KisDynamicSensorFactoryManualRotation.cpp
+--- a/plugins/paintops/libpaintop/KisDynamicSensorFactoryManualRotation.cpp
++++ b/plugins/paintops/libpaintop/KisDynamicSensorFactoryManualRotation.cpp
+@@ -84,6 +84,10 @@
+     speed->setToolTip(i18n("How fast the brush tip turns while A or Z is held"));
+     connectControl(speed, model, "turnSpeed");
+ 
++    QCheckBox *paint = new QCheckBox(i18n("Paint while turning"), widget);
++    paint->setToolTip(i18n("Go on painting while the brush tip turns and the pen stands still. When off, the turned tip paints when the pen moves again"));
++    connectControl(paint, model, "paintWhileTurning");
++
+     QCheckBox *reset = new QCheckBox(i18n("Reset each stroke"), widget);
+     reset->setToolTip(i18n("Every stroke starts at the original angle. When off, the next stroke goes on at the last angle"));
+     connectControl(reset, model, "resetEachStroke");
+@@ -100,6 +104,7 @@
+     layout->addWidget(step);
+     layout->addWidget(delay);
+     layout->addWidget(speed);
++    layout->addWidget(paint);
+     layout->addWidget(reset);
+     layout->addWidget(resetNow);
+ 

@@ -1,0 +1,503 @@
+Krita Nova 152 - Tool Options fit into a narrow docker
+
+In a narrow Tool Options docker the labels kept their one line and pushed
+the fields out of the docker. Now (KisNovaNarrowOptions, for the option
+widgets of all tools, when docked at the sides or floating):
+
+- fields get narrower first,
+- then labels break into more lines (forms put the fields under them),
+- texts of check boxes are shortened with "...", the tooltip has all of it.
+
+With enough room everything looks as before. Below the least width of the
+fields the docker scrolls sideways as before.
+
+diff --git a/libs/widgets/KisNovaNarrowOptions.h b/libs/widgets/KisNovaNarrowOptions.h
+new file mode 100644
+--- /dev/null
++++ b/libs/widgets/KisNovaNarrowOptions.h
+@@ -0,0 +1,59 @@
++/*
++ *  SPDX-FileCopyrightText: 2026 Krita Nova
++ *
++ *  SPDX-License-Identifier: GPL-2.0-or-later
++ */
++#ifndef KISNOVANARROWOPTIONS_H
++#define KISNOVANARROWOPTIONS_H
++
++#include <QObject>
++#include <QTimer>
++
++class QLayout;
++class QLayoutItem;
++class QScrollArea;
++
++/**
++ * Krita Nova (patch 152): fits the tool options into a narrow docker instead
++ * of cutting them off at its right side.
++ *
++ * - Fields (spin boxes, sliders, combo boxes) can get narrower than their
++ *   text.
++ * - Labels stay on one line while there is room for that and break into more
++ *   lines when there is not. Decided for every block of options on its own.
++ *   Forms (QFormLayout) put the fields under the labels instead.
++ * - The text of check boxes and radio buttons is shortened with "...", the
++ *   tooltip shows all of it.
++ *
++ * Works on any option widget made of the usual Qt layouts. When even this
++ * does not fit, the scroll area scrolls as before.
++ */
++class KisNovaNarrowOptions : public QObject
++{
++    Q_OBJECT
++public:
++    /// \p area is a scroll area with a resizable widget that has a layout
++    explicit KisNovaNarrowOptions(QScrollArea *area);
++
++    /// off: labels on one line (the docker is at the top or at the bottom)
++    void setEnabled(bool value);
++
++public Q_SLOTS:
++    void update();
++
++protected:
++    bool eventFilter(QObject *watched, QEvent *event) override;
++
++private:
++    void prepareWidgets();
++    void fitItem(QLayoutItem *item, int available);
++    void fitLayout(QLayout *layout, int available);
++    void setLabelsWrapped(QLayoutItem *item, bool value);
++    bool paintShortened(QObject *watched);
++
++    QScrollArea *m_area;
++    QTimer m_timer;
++    bool m_enabled {true};
++};
++
++#endif // KISNOVANARROWOPTIONS_H
+diff --git a/libs/widgets/KisNovaNarrowOptions.cpp b/libs/widgets/KisNovaNarrowOptions.cpp
+new file mode 100644
+--- /dev/null
++++ b/libs/widgets/KisNovaNarrowOptions.cpp
+@@ -0,0 +1,347 @@
++/*
++ *  SPDX-FileCopyrightText: 2026 Krita Nova
++ *
++ *  SPDX-License-Identifier: GPL-2.0-or-later
++ */
++#include "KisNovaNarrowOptions.h"
++
++#include <QAbstractSpinBox>
++#include <QBoxLayout>
++#include <QCheckBox>
++#include <QComboBox>
++#include <QEvent>
++#include <QFormLayout>
++#include <QGridLayout>
++#include <QHelpEvent>
++#include <QLabel>
++#include <QRadioButton>
++#include <QScrollArea>
++#include <QStyleOptionButton>
++#include <QStylePainter>
++#include <QToolTip>
++#include <QVector>
++
++namespace {
++const char PREPARED[] = "_novaNarrowPrepared";
++const char WRAPPED[] = "_novaNarrowWrapped";
++const char FORM_POLICY[] = "_novaNarrowFormPolicy";
++
++/// a label with words that can go to the next line; labels that wrap their
++/// text anyway are left alone
++bool canWrap(const QLabel *label)
++{
++    if (label->wordWrap() && !label->property(WRAPPED).toBool()) return false;
++    return label->text().trimmed().contains(QLatin1Char(' '));
++}
++
++int horizontalMargins(const QLayout *layout)
++{
++    const QMargins margins = layout->contentsMargins();
++    return margins.left() + margins.right();
++}
++
++int oneLineWidth(QLayoutItem *item);
++
++/// true if the item takes the whole row of the grid
++bool isWholeRow(QGridLayout *grid, int index)
++{
++    int row, column, rowSpan, columnSpan;
++    grid->getItemPosition(index, &row, &column, &rowSpan, &columnSpan);
++    return columnSpan >= grid->columnCount();
++}
++
++/// the least width of the layout with all its labels on one line
++int oneLineWidth(QLayout *layout)
++{
++    int width = 0;
++
++    if (QGridLayout *grid = qobject_cast<QGridLayout*>(layout)) {
++        QVector<int> columns(grid->columnCount(), 0);
++        int wholeRow = 0;
++        for (int i = 0; i < grid->count(); i++) {
++            QLayoutItem *item = grid->itemAt(i);
++            if (item->isEmpty()) continue;
++            int row, column, rowSpan, columnSpan;
++            grid->getItemPosition(i, &row, &column, &rowSpan, &columnSpan);
++            if (columnSpan == 1) {
++                columns[column] = qMax(columns[column], oneLineWidth(item));
++            } else {
++                wholeRow = qMax(wholeRow, oneLineWidth(item));
++            }
++        }
++        int used = 0;
++        Q_FOREACH (int column, columns) {
++            if (!column) continue;
++            width += column;
++            used++;
++        }
++        width += qMax(0, used - 1) * qMax(0, grid->horizontalSpacing());
++        width = qMax(width, wholeRow);
++    } else if (QFormLayout *form = qobject_cast<QFormLayout*>(layout)) {
++        int labels = 0, fields = 0, wholeRow = 0;
++        for (int i = 0; i < form->count(); i++) {
++            QLayoutItem *item = form->itemAt(i);
++            if (item->isEmpty()) continue;
++            int row;
++            QFormLayout::ItemRole role;
++            form->getItemPosition(i, &row, &role);
++            int &part = role == QFormLayout::LabelRole ? labels :
++                        role == QFormLayout::FieldRole ? fields : wholeRow;
++            part = qMax(part, oneLineWidth(item));
++        }
++        width = qMax(labels + fields + qMax(0, form->horizontalSpacing()), wholeRow);
++    } else {
++        QBoxLayout *box = qobject_cast<QBoxLayout*>(layout);
++        const bool horizontal = box &&
++            (box->direction() == QBoxLayout::LeftToRight || box->direction() == QBoxLayout::RightToLeft);
++        int used = 0;
++        for (int i = 0; i < layout->count(); i++) {
++            QLayoutItem *item = layout->itemAt(i);
++            if (item->isEmpty()) continue;
++            const int itemWidth = oneLineWidth(item);
++            width = horizontal ? width + itemWidth : qMax(width, itemWidth);
++            used++;
++        }
++        if (horizontal) width += qMax(0, used - 1) * qMax(0, box->spacing());
++    }
++
++    return width + horizontalMargins(layout);
++}
++
++int oneLineWidth(QLayoutItem *item)
++{
++    if (QLayout *layout = item->layout()) return oneLineWidth(layout);
++
++    QWidget *widget = item->widget();
++    if (!widget) return item->minimumSize().width();
++
++    if (QLabel *label = qobject_cast<QLabel*>(widget)) {
++        if (canWrap(label)) {
++            if (!label->wordWrap()) return item->minimumSize().width();
++            QLabel ruler(label->text());
++            ruler.setFont(label->font());
++            ruler.setTextFormat(label->textFormat());
++            ruler.setIndent(label->indent());
++            ruler.setMargin(label->margin());
++            return qMin(qMax(ruler.sizeHint().width(), label->minimumWidth()), label->maximumWidth());
++        }
++    } else if (widget->layout() && widget->minimumWidth() < widget->maximumWidth()) {
++        const QMargins margins = widget->contentsMargins();
++        return qMax(oneLineWidth(widget->layout()) + margins.left() + margins.right(),
++                    widget->minimumWidth());
++    }
++    return item->minimumSize().width();
++}
++}
++
++KisNovaNarrowOptions::KisNovaNarrowOptions(QScrollArea *area)
++    : QObject(area)
++    , m_area(area)
++{
++    m_timer.setSingleShot(true);
++    m_timer.setInterval(0);
++    connect(&m_timer, &QTimer::timeout, this, &KisNovaNarrowOptions::update);
++    area->viewport()->installEventFilter(this);
++    area->widget()->installEventFilter(this);
++}
++
++void KisNovaNarrowOptions::setEnabled(bool value)
++{
++    m_enabled = value;
++    m_timer.start();
++}
++
++void KisNovaNarrowOptions::update()
++{
++    QWidget *widget = m_area->widget();
++    if (!widget || !widget->layout()) return;
++
++    prepareWidgets();
++    fitLayout(widget->layout(), m_enabled ? m_area->viewport()->width() : QWIDGETSIZE_MAX);
++}
++
++void KisNovaNarrowOptions::prepareWidgets()
++{
++    QWidget *root = m_area->widget();
++
++    Q_FOREACH (QWidget *widget, root->findChildren<QWidget*>()) {
++        if (widget->property(PREPARED).toBool()) continue;
++        // not the lists of combo boxes and other popups
++        if (widget->window() != root->window()) continue;
++
++        int least = 0;
++        QAbstractButton *button = nullptr;
++        if (qobject_cast<QAbstractSpinBox*>(widget) || qobject_cast<QComboBox*>(widget)) {
++            // room for a short value and the arrows
++            least = widget->fontMetrics().horizontalAdvance(QStringLiteral("0000")) + 28;
++        } else if (qobject_cast<QCheckBox*>(widget) || qobject_cast<QRadioButton*>(widget)) {
++            button = static_cast<QAbstractButton*>(widget);
++            if (button->text().isEmpty()) continue; // it may get a text later
++            least = widget->fontMetrics().horizontalAdvance(QStringLiteral("00000000")) + 28;
++        } else {
++            continue;
++        }
++        widget->setProperty(PREPARED, true);
++
++        if (widget->minimumWidth() == widget->maximumWidth()) continue; // fixed
++        if (widget->minimumSizeHint().width() > least || widget->minimumWidth() > least) {
++            widget->setMinimumWidth(least);
++            if (button) button->installEventFilter(this);
++        }
++    }
++}
++
++void KisNovaNarrowOptions::fitItem(QLayoutItem *item, int available)
++{
++    if (item->isEmpty()) return;
++
++    if (QLayout *layout = item->layout()) {
++        fitLayout(layout, available);
++    } else if (QWidget *widget = item->widget()) {
++        if (widget->layout() && !qobject_cast<QLabel*>(widget)) {
++            const QMargins margins = widget->contentsMargins();
++            fitLayout(widget->layout(), available - margins.left() - margins.right());
++        } else {
++            setLabelsWrapped(item, oneLineWidth(item) > available);
++        }
++    }
++}
++
++void KisNovaNarrowOptions::fitLayout(QLayout *layout, int available)
++{
++    const int inside = available - horizontalMargins(layout);
++
++    // the options that share their columns are one block
++    QVector<QLayoutItem*> block;
++    int blockWidth = 0;
++
++    if (QGridLayout *grid = qobject_cast<QGridLayout*>(layout)) {
++        QVector<int> columns(grid->columnCount(), 0);
++        for (int i = 0; i < grid->count(); i++) {
++            QLayoutItem *item = grid->itemAt(i);
++            if (item->isEmpty()) continue;
++            if (isWholeRow(grid, i)) {
++                fitItem(item, inside);
++                continue;
++            }
++            block << item;
++            int row, column, rowSpan, columnSpan;
++            grid->getItemPosition(i, &row, &column, &rowSpan, &columnSpan);
++            if (columnSpan == 1) {
++                columns[column] = qMax(columns[column], oneLineWidth(item));
++            }
++        }
++        int used = 0;
++        Q_FOREACH (int column, columns) {
++            if (!column) continue;
++            blockWidth += column;
++            used++;
++        }
++        blockWidth += qMax(0, used - 1) * qMax(0, grid->horizontalSpacing());
++    } else if (QFormLayout *form = qobject_cast<QFormLayout*>(layout)) {
++        // forms can put the fields under their labels
++        if (!form->property(FORM_POLICY).isValid()) {
++            form->setProperty(FORM_POLICY, int(form->rowWrapPolicy()));
++        }
++        const bool stacked = oneLineWidth(layout) > available;
++        const QFormLayout::RowWrapPolicy policy = stacked ? QFormLayout::WrapAllRows :
++            QFormLayout::RowWrapPolicy(form->property(FORM_POLICY).toInt());
++        if (form->rowWrapPolicy() != policy) form->setRowWrapPolicy(policy);
++
++        for (int i = 0; i < form->count(); i++) {
++            if (stacked) {
++                fitItem(form->itemAt(i), inside);
++            } else {
++                setLabelsWrapped(form->itemAt(i), false);
++            }
++        }
++        return;
++    } else {
++        QBoxLayout *box = qobject_cast<QBoxLayout*>(layout);
++        const bool horizontal =
++            (box && (box->direction() == QBoxLayout::LeftToRight || box->direction() == QBoxLayout::RightToLeft));
++        for (int i = 0; i < layout->count(); i++) {
++            QLayoutItem *item = layout->itemAt(i);
++            if (horizontal) {
++                block << item;
++            } else {
++                fitItem(item, inside);
++            }
++        }
++        if (horizontal) blockWidth = oneLineWidth(layout) - horizontalMargins(layout);
++    }
++
++    Q_FOREACH (QLayoutItem *item, block) {
++        setLabelsWrapped(item, blockWidth > inside);
++    }
++}
++
++void KisNovaNarrowOptions::setLabelsWrapped(QLayoutItem *item, bool value)
++{
++    QLayout *layout = item->layout();
++
++    if (QWidget *widget = item->widget()) {
++        if (QLabel *label = qobject_cast<QLabel*>(widget)) {
++            if (canWrap(label) && label->wordWrap() != value) {
++                label->setProperty(WRAPPED, value);
++                label->setWordWrap(value);
++            }
++            return;
++        }
++        layout = widget->layout();
++    }
++    if (!layout) return;
++
++    for (int i = 0; i < layout->count(); i++) {
++        setLabelsWrapped(layout->itemAt(i), value);
++    }
++}
++
++bool KisNovaNarrowOptions::paintShortened(QObject *watched)
++{
++    QAbstractButton *button = static_cast<QAbstractButton*>(watched);
++    if (button->sizeHint().width() <= button->width()) return false;
++
++    const bool isRadio = qobject_cast<QRadioButton*>(button);
++    QStyleOptionButton option;
++    option.initFrom(button);
++    option.icon = button->icon();
++    option.iconSize = button->iconSize();
++    if (button->isDown()) option.state |= QStyle::State_Sunken;
++    QCheckBox *checkBox = qobject_cast<QCheckBox*>(button);
++    if (checkBox && checkBox->checkState() == Qt::PartiallyChecked) {
++        option.state |= QStyle::State_NoChange;
++    } else {
++        option.state |= button->isChecked() ? QStyle::State_On : QStyle::State_Off;
++    }
++
++    const int notText = button->sizeHint().width() -
++        button->fontMetrics().size(Qt::TextShowMnemonic, button->text()).width();
++    option.text = button->fontMetrics().elidedText(button->text(), Qt::ElideRight,
++                                                   button->width() - notText, Qt::TextShowMnemonic);
++
++    QStylePainter painter(button);
++    painter.drawControl(isRadio ? QStyle::CE_RadioButton : QStyle::CE_CheckBox, option);
++    return true;
++}
++
++bool KisNovaNarrowOptions::eventFilter(QObject *watched, QEvent *event)
++{
++    if (watched == m_area->viewport()) {
++        // at once, or the options would jump while the docker is resized
++        if (event->type() == QEvent::Resize) update();
++    } else if (watched == m_area->widget()) {
++        // options were shown, hidden or changed
++        if (event->type() == QEvent::LayoutRequest) m_timer.start();
++    } else if (event->type() == QEvent::Paint) {
++        return paintShortened(watched);
++    } else if (event->type() == QEvent::ToolTip) {
++        QAbstractButton *button = static_cast<QAbstractButton*>(watched);
++        if (button->toolTip().isEmpty() && button->sizeHint().width() > button->width()) {
++            QToolTip::showText(static_cast<QHelpEvent*>(event)->globalPos(),
++                               QString(button->text()).remove(QLatin1Char('&')), button);
++            return true;
++        }
++    }
++    return QObject::eventFilter(watched, event);
++}
+diff --git a/libs/widgets/KoToolDocker.cpp b/libs/widgets/KoToolDocker.cpp
+--- a/libs/widgets/KoToolDocker.cpp
++++ b/libs/widgets/KoToolDocker.cpp
+@@ -7,6 +7,7 @@
+  * SPDX-License-Identifier: LGPL-2.0-or-later
+  */
+ #include "KoToolDocker.h"
++#include "KisNovaNarrowOptions.h"
+ 
+ #include <klocalizedstring.h>
+ 
+@@ -34,6 +35,7 @@
+     QList<QPointer<QWidget> > currentWidgetList;
+     QSet<QWidget *> currentAuxWidgets;
+     QScrollArea *scrollArea {nullptr};
++    KisNovaNarrowOptions *narrowOptions {nullptr}; ///< Krita Nova (patch 152)
+     QWidget *hiderWidget {nullptr}; // non current widgets are hidden by being children of this
+     QWidget *housekeeperWidget {nullptr};
+     QGridLayout *housekeeperLayout {nullptr};
+@@ -135,6 +137,10 @@
+ 
+         housekeeperLayout->setSizeConstraint(QLayout::SetMinAndMaxSize);
+         housekeeperLayout->invalidate();
++
++        narrowOptions->setEnabled(dockingArea != Qt::TopDockWidgetArea &&
++                                  dockingArea != Qt::BottomDockWidgetArea);
++        narrowOptions->update();
+     }
+ 
+     void locationChanged(Qt::DockWidgetArea area)
+@@ -172,6 +178,7 @@
+     d->scrollArea->setFrameShape(QFrame::NoFrame);
+     d->scrollArea->setWidgetResizable(true);
+     d->scrollArea->setFocusPolicy(Qt::NoFocus);
++    d->narrowOptions = new KisNovaNarrowOptions(d->scrollArea);
+ 
+     QScroller *scroller = KisKineticScroller::createPreconfiguredScroller(d->scrollArea);
+     if( scroller ) {
+diff --git a/libs/widgets/CMakeLists.txt b/libs/widgets/CMakeLists.txt
+--- a/libs/widgets/CMakeLists.txt
++++ b/libs/widgets/CMakeLists.txt
+@@ -34,6 +34,7 @@
+     KoTitledTabWidget.cpp
+ 
+     KoToolDocker.cpp
++    KisNovaNarrowOptions.cpp
+     
+     KoMarkerSelector.cpp
+     KoMarkerModel.cpp
+diff --git a/plugins/tools/basictools/kis_tool_brush.cc b/plugins/tools/basictools/kis_tool_brush.cc
+--- a/plugins/tools/basictools/kis_tool_brush.cc
++++ b/plugins/tools/basictools/kis_tool_brush.cc
+@@ -451,8 +451,10 @@
+     QVBoxLayout* distanceLabelLayout = new QVBoxLayout(distanceLabelWidget);
+     distanceLabelLayout->setContentsMargins(0,0,0,0);
+     distanceLabelLayout->setSpacing(5);
+-    distanceLabelLayout->addWidget(m_lblSmoothnessDistanceMin);
+-    distanceLabelLayout->addWidget(m_lblSmoothnessDistanceMax);
++    // Krita Nova (patch 152): the same share of the height for both, like the
++    // sliders, so each label stays next to its slider when one gets two lines
++    distanceLabelLayout->addWidget(m_lblSmoothnessDistanceMin, 1);
++    distanceLabelLayout->addWidget(m_lblSmoothnessDistanceMax, 1);
+ 
+     // Add distanceSliders
+     QWidget* distanceSliderWidget = new QWidget(optionsWidget);
+@@ -460,6 +462,8 @@
+     distanceSliderLayout->setContentsMargins(0,0,0,0);
+     distanceSliderLayout->setHorizontalSpacing(0);
+     distanceSliderLayout->setVerticalSpacing(5);
++    distanceSliderLayout->setRowStretch(0, 1);
++    distanceSliderLayout->setRowStretch(1, 1);
+     distanceSliderLayout->addWidget(m_sliderSmoothnessDistanceMin, 0, 0, 1, 1);
+     distanceSliderLayout->addWidget(m_sliderSmoothnessDistanceMax, 1, 0, 1, 1);
+     distanceSliderLayout->addWidget(m_distanceAspectButton, 0, 1, 2, 1);
