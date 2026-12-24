@@ -1,0 +1,1041 @@
+Krita Nova 150 - Rotation option: "Manual" sensor, turn the tip with A / Z
+
+A new sensor "Manual" in the Rotation option of the brush settings (only
+there). While a freehand stroke runs with it active, A turns the brush tip
+counterclockwise and Z clockwise. Settings, saved in the preset:
+
+- Step: degrees per key press (default 1),
+- Hold: how long a key is held before the tip turns continuously (0.5 s),
+- Speed: of the continuous turning (20 degrees per second),
+- Reset each stroke (off): otherwise the next stroke goes on at the last
+  angle; the angle is kept per preset until Krita closes. "Reset angle now"
+  sets it back to 0.
+
+KisNovaManualRotation (kritaui) takes the keys with an application event
+filter during the stroke only, before the canvas input and the shortcuts,
+so A and Z keep their shortcuts otherwise. The angle goes with every
+KisPaintInformation (novaManualRotation(), interpolated between events),
+so the dabs between two events turn smoothly. KisRotationOption adds it to
+the other sensors' rotation, exactly (no curve, no strength); mirrored
+canvases and mirrored hands turn the other way. The outline follows while
+the pen stands still.
+
+diff --git a/libs/image/brushengine/kis_paint_information.cc b/libs/image/brushengine/kis_paint_information.cc
+--- a/libs/image/brushengine/kis_paint_information.cc
++++ b/libs/image/brushengine/kis_paint_information.cc
+@@ -75,6 +75,7 @@
+         canvasMirroredH = rhs.canvasMirroredH;
+         canvasMirroredV = rhs.canvasMirroredV;
+         tiltDirectionOffset = rhs.tiltDirectionOffset;
++        novaManualRotation = rhs.novaManualRotation;
+ 
+         if (rhs.drawingAngleOverride) {
+             drawingAngleOverride = *rhs.drawingAngleOverride;
+@@ -100,6 +101,7 @@
+     bool canvasMirroredH {false};
+     bool canvasMirroredV {false};
+     qreal tiltDirectionOffset {0};    // [0.0, 360.0) degrees
++    qreal novaManualRotation {0};     // Krita Nova (patch 150): degrees, not wrapped
+ 
+     boost::optional<qreal> drawingAngleOverride;
+     bool sanityIsRegistered = false;
+@@ -312,6 +314,16 @@
+     d->tiltDirectionOffset = normalizeAngleDegrees(value);
+ }
+ 
++qreal KisPaintInformation::novaManualRotation() const
++{
++    return d->novaManualRotation;
++}
++
++void KisPaintInformation::setNovaManualRotation(qreal degrees)
++{
++    d->novaManualRotation = degrees;
++}
++
+ void KisPaintInformation::toXML(QDomDocument&, QDomElement& e) const
+ {
+     // hovering mode infos are not supposed to be saved
+@@ -635,6 +647,8 @@
+         qreal time = mixTime ? ((1 - t) * other.currentTime() + t * this->currentTime()) : this->currentTime();
+         qreal speed = (1 - t) * other.drawingSpeed() + t * this->drawingSpeed();
+ 
++        const qreal novaManualRotation = (1 - t) * other.novaManualRotation() + t * this->novaManualRotation();
++
+         KIS_ASSERT_RECOVER_NOOP(other.isHoveringMode() == this->isHoveringMode());
+         *(this->d) = Private(p, pressure, xTilt, yTilt, rotation, tangentialPressure, perspective, time, speed, other.isHoveringMode());
+         this->d->canvasRotation = other.d->canvasRotation;
+@@ -645,6 +659,7 @@
+         // this->d->isHoveringMode = other.isHoveringMode();
+         this->d->levelOfDetail = other.d->levelOfDetail;
+         this->d->tiltDirectionOffset = other.d->tiltDirectionOffset;
++        this->d->novaManualRotation = novaManualRotation;
+     }
+ }
+ 
+diff --git a/libs/image/brushengine/kis_paint_information.h b/libs/image/brushengine/kis_paint_information.h
+--- a/libs/image/brushengine/kis_paint_information.h
++++ b/libs/image/brushengine/kis_paint_information.h
+@@ -295,6 +295,14 @@
+      */
+     void setTiltDirectionOffset(qreal angle);
+ 
++    /**
++     * Krita Nova (patch 150): the angle of the "Manual" sensor of the
++     * Rotation option, in degrees, counterclockwise as seen on the screen.
++     * Not wrapped to 360 degrees; interpolated between the events.
++     */
++    qreal novaManualRotation() const;
++    void setNovaManualRotation(qreal degrees);
++
+     void toXML(QDomDocument&, QDomElement&) const;
+ 
+     static KisPaintInformation fromXML(const QDomElement&);
+diff --git a/libs/ui/CMakeLists.txt b/libs/ui/CMakeLists.txt
+--- a/libs/ui/CMakeLists.txt
++++ b/libs/ui/CMakeLists.txt
+@@ -206,6 +206,7 @@
+     tool/kis_tool.cc
+     tool/kis_delegated_tool_policies.cpp
+     tool/kis_tool_freehand.cc
++    tool/KisNovaManualRotation.cpp
+     tool/kis_speed_smoother.cpp
+     tool/kis_painting_information_builder.cpp
+     tool/kis_stabilized_events_sampler.cpp
+diff --git a/libs/ui/tool/KisNovaManualRotation.cpp b/libs/ui/tool/KisNovaManualRotation.cpp
+new file mode 100644
+--- /dev/null
++++ b/libs/ui/tool/KisNovaManualRotation.cpp
+@@ -0,0 +1,247 @@
++/*
++ *  SPDX-FileCopyrightText: 2026 Krita Nova
++ *
++ *  SPDX-License-Identifier: GPL-2.0-or-later
++ */
++#include "KisNovaManualRotation.h"
++
++#include <QApplication>
++#include <QDomDocument>
++#include <QDomElement>
++#include <QKeyEvent>
++
++#include <brushengine/kis_paintop_preset.h>
++#include <brushengine/kis_paintop_settings.h>
++#include <brushengine/KisPaintopSettingsIds.h>
++
++namespace {
++const int COUNTERCLOCKWISE_KEY = Qt::Key_A;
++const int CLOCKWISE_KEY = Qt::Key_Z;
++const int TURN_INTERVAL_MS = 16;
++
++bool isTurnKey(int key)
++{
++    return key == COUNTERCLOCKWISE_KEY || key == CLOCKWISE_KEY;
++}
++
++/// the element of the active Manual sensor of a Rotation option (see
++/// KisKritaSensorPack::write() for the format), null if there is none
++QDomElement findManualSensor(const KisPaintOpSettingsSP settings, const QString &prefix)
++{
++    if (!settings->getBool(prefix + "PressureRotation", false) ||
++        !settings->getBool(prefix + "RotationUseCurve", true)) {
++
++        return QDomElement();
++    }
++
++    const QString definition = settings->getString(prefix + "RotationSensor");
++    if (!definition.contains("manualrotation")) return QDomElement();
++
++    QDomDocument doc;
++    doc.setContent(definition);
++    const QDomElement root = doc.documentElement();
++    if (root.attribute("id") == "manualrotation") return root;
++
++    for (QDomElement e = root.firstChildElement("ChildSensor"); !e.isNull();
++         e = e.nextSiblingElement("ChildSensor")) {
++
++        if (e.attribute("id") == "manualrotation") return e;
++    }
++    return QDomElement();
++}
++
++qreal readNumber(const QDomElement &e, const QString &name, qreal defaultValue, qreal min, qreal max)
++{
++    bool ok = false;
++    const qreal value = e.attribute(name).toDouble(&ok);
++    return ok ? qBound(min, value, max) : defaultValue;
++}
++}
++
++KisNovaManualRotation *KisNovaManualRotation::instance()
++{
++    // a child of the application, deleted with it
++    static KisNovaManualRotation *s_instance = new KisNovaManualRotation();
++    return s_instance;
++}
++
++KisNovaManualRotation::KisNovaManualRotation()
++    : QObject(qApp)
++{
++    m_holdTimer.setSingleShot(true);
++    m_holdTimer.setTimerType(Qt::PreciseTimer);
++    m_turnTimer.setInterval(TURN_INTERVAL_MS);
++    m_turnTimer.setTimerType(Qt::PreciseTimer);
++    connect(&m_holdTimer, &QTimer::timeout, this, &KisNovaManualRotation::slotHoldTimeout);
++    connect(&m_turnTimer, &QTimer::timeout, this, &KisNovaManualRotation::slotTurnTimeout);
++}
++
++qreal KisNovaManualRotation::angle() const
++{
++    return m_angles.value(m_presetName, 0.0);
++}
++
++void KisNovaManualRotation::setPreset(KisPaintOpPresetSP preset)
++{
++    m_presetName = preset ? preset->name() : QString();
++}
++
++void KisNovaManualRotation::resetAngle()
++{
++    if (qFuzzyIsNull(angle())) return;
++    m_angles.remove(m_presetName);
++    Q_EMIT angleChanged();
++}
++
++bool KisNovaManualRotation::readSettings(KisPaintOpPresetSP preset)
++{
++    if (!preset || !preset->settings()) return false;
++
++    QDomElement e = findManualSensor(preset->settings(), QString());
++    if (e.isNull() && preset->settings()->getBool(KisPaintOpUtils::MaskingBrushEnabledTag, false)) {
++        e = findManualSensor(preset->settings(), KisPaintOpUtils::MaskingBrushPresetPrefix);
++    }
++    if (e.isNull()) return false;
++
++    m_step = readNumber(e, "angleStep", 1.0, 0.1, 180.0);
++    m_holdDelay = readNumber(e, "holdDelay", 0.5, 0.0, 10.0);
++    m_speed = readNumber(e, "turnSpeed", 20.0, 0.1, 3600.0);
++    m_resetEachStroke = e.attribute("resetEachStroke", "0").toInt();
++    return true;
++}
++
++void KisNovaManualRotation::beginStroke(KisPaintOpPresetSP preset)
++{
++    stopTurning();
++    setPreset(preset);
++    m_strokeActive = readSettings(preset);
++    if (m_strokeActive && m_resetEachStroke) {
++        resetAngle();
++    }
++    updateFilter();
++}
++
++void KisNovaManualRotation::endStroke()
++{
++    if (!m_strokeActive) return;
++
++    stopTurning();
++    m_strokeActive = false;
++    if (m_resetEachStroke) {
++        resetAngle();
++    }
++    updateFilter();
++}
++
++void KisNovaManualRotation::updateFilter()
++{
++    // after the stroke the filter stays until the keys pressed during it are
++    // released, so that their auto-repeat does not trigger shortcuts
++    const bool needed = m_strokeActive || !m_heldKeys.isEmpty();
++    if (needed == m_filterInstalled) return;
++
++    m_filterInstalled = needed;
++    if (needed) {
++        qApp->installEventFilter(this);
++    } else {
++        qApp->removeEventFilter(this);
++    }
++}
++
++bool KisNovaManualRotation::eventFilter(QObject *watched, QEvent *event)
++{
++    Q_UNUSED(watched);
++
++    const QEvent::Type type = event->type();
++    if (type == QEvent::ApplicationDeactivate) {
++        // the releases of the keys will not come
++        stopTurning();
++        m_heldKeys.clear();
++        updateFilter();
++        return false;
++    }
++
++    if (type != QEvent::ShortcutOverride &&
++        type != QEvent::KeyPress &&
++        type != QEvent::KeyRelease) {
++
++        return false;
++    }
++
++    QKeyEvent *keyEvent = static_cast<QKeyEvent*>(event);
++    const int key = keyEvent->key();
++    if (!isTurnKey(key)) return false;
++
++    if (type == QEvent::KeyRelease) {
++        if (!m_heldKeys.contains(key)) return false;
++
++        if (!keyEvent->isAutoRepeat()) {
++            m_heldKeys.remove(key);
++            if (m_turningKey == key) stopTurning();
++            updateFilter();
++        }
++        event->accept();
++        return true;
++    }
++
++    // the key was pressed during the stroke and is still held
++    if (keyEvent->isAutoRepeat() && m_heldKeys.contains(key)) {
++        event->accept();
++        return true;
++    }
++
++    if (!m_strokeActive || keyEvent->isAutoRepeat() ||
++        (keyEvent->modifiers() & (Qt::ControlModifier | Qt::AltModifier | Qt::MetaModifier))) {
++
++        if (!keyEvent->isAutoRepeat() && m_heldKeys.remove(key)) {
++            updateFilter(); // its release was lost
++        }
++        return false;
++    }
++
++    // accepting the override keeps the shortcuts of the key from triggering,
++    // the key press itself comes next
++    event->accept();
++    if (type == QEvent::KeyPress) {
++        m_heldKeys.insert(key);
++        startTurning(key);
++    }
++    return true;
++}
++
++void KisNovaManualRotation::startTurning(int key)
++{
++    m_turnTimer.stop();
++    m_turningKey = key;
++    turn(key == COUNTERCLOCKWISE_KEY ? m_step : -m_step);
++    m_holdTimer.start(qRound(m_holdDelay * 1000.0));
++}
++
++void KisNovaManualRotation::stopTurning()
++{
++    m_holdTimer.stop();
++    m_turnTimer.stop();
++    m_turningKey = 0;
++}
++
++void KisNovaManualRotation::slotHoldTimeout()
++{
++    if (!m_turningKey) return;
++    m_turnClock.start();
++    m_turnTimer.start();
++}
++
++void KisNovaManualRotation::slotTurnTimeout()
++{
++    if (!m_turningKey) return;
++    // by the real time passed, a busy GUI thread does not slow it down
++    const qreal degrees = m_speed * m_turnClock.nsecsElapsed() / 1.0e9;
++    m_turnClock.start();
++    turn(m_turningKey == COUNTERCLOCKWISE_KEY ? degrees : -degrees);
++}
++
++void KisNovaManualRotation::turn(qreal degrees)
++{
++    m_angles[m_presetName] = angle() + degrees;
++    Q_EMIT angleChanged();
++}
+diff --git a/libs/ui/tool/KisNovaManualRotation.h b/libs/ui/tool/KisNovaManualRotation.h
+new file mode 100644
+--- /dev/null
++++ b/libs/ui/tool/KisNovaManualRotation.h
+@@ -0,0 +1,84 @@
++/*
++ *  SPDX-FileCopyrightText: 2026 Krita Nova
++ *
++ *  SPDX-License-Identifier: GPL-2.0-or-later
++ */
++#ifndef KISNOVAMANUALROTATION_H
++#define KISNOVAMANUALROTATION_H
++
++#include <QElapsedTimer>
++#include <QHash>
++#include <QObject>
++#include <QSet>
++#include <QTimer>
++
++#include <kis_types.h>
++#include "kritaui_export.h"
++
++/**
++ * Krita Nova (patch 150): the brush tip angle of the "Manual" sensor of the
++ * Rotation option.
++ *
++ * While a freehand stroke runs with a preset that has the sensor active, A
++ * turns the tip counterclockwise and Z clockwise: one step per press, and
++ * continuously once the key is held longer than the hold delay. The step,
++ * the delay and the speed come from the preset.
++ *
++ * The angle is kept per preset (by name) until Krita closes. It is only used
++ * from the GUI thread; the dabs get it through
++ * KisPaintInformation::novaManualRotation().
++ */
++class KRITAUI_EXPORT KisNovaManualRotation : public QObject
++{
++    Q_OBJECT
++public:
++    static KisNovaManualRotation *instance();
++
++    /// degrees, counterclockwise as seen on the screen. Not wrapped to 360,
++    /// so that angles of neighbouring events can be interpolated
++    qreal angle() const;
++
++    /// the angles are kept per preset
++    void setPreset(KisPaintOpPresetSP preset);
++
++    void resetAngle();
++
++    void beginStroke(KisPaintOpPresetSP preset);
++    void endStroke();
++
++Q_SIGNALS:
++    void angleChanged();
++
++protected:
++    bool eventFilter(QObject *watched, QEvent *event) override;
++
++private:
++    KisNovaManualRotation();
++
++    bool readSettings(KisPaintOpPresetSP preset);
++    void turn(qreal degrees);
++    void startTurning(int key);
++    void stopTurning();
++    void slotHoldTimeout();
++    void slotTurnTimeout();
++    void updateFilter();
++
++    QHash<QString, qreal> m_angles;
++    QString m_presetName;
++
++    bool m_strokeActive {false};
++    bool m_filterInstalled {false};
++
++    qreal m_step {1.0};       // degrees
++    qreal m_holdDelay {0.5};  // seconds
++    qreal m_speed {20.0};     // degrees per second
++    bool m_resetEachStroke {false};
++
++    QSet<int> m_heldKeys;     // pressed during a stroke, not yet released
++    int m_turningKey {0};
++    QTimer m_holdTimer;
++    QTimer m_turnTimer;
++    QElapsedTimer m_turnClock;
++};
++
++#endif // KISNOVAMANUALROTATION_H
+diff --git a/libs/ui/tool/kis_painting_information_builder.cpp b/libs/ui/tool/kis_painting_information_builder.cpp
+--- a/libs/ui/tool/kis_painting_information_builder.cpp
++++ b/libs/ui/tool/kis_painting_information_builder.cpp
+@@ -13,6 +13,7 @@
+ 
+ #include "kis_cubic_curve.h"
+ #include "kis_speed_smoother.h"
++#include "KisNovaManualRotation.h"
+ 
+ #include <KoCanvasResourceProvider.h>
+ #include "kis_canvas_resource_provider.h"
+@@ -140,6 +141,7 @@
+     pi.setCanvasMirroredH(canvasMirroredX());
+     pi.setCanvasMirroredV(canvasMirroredY());
+     pi.setTiltDirectionOffset(m_tiltDirectionOffset);
++    pi.setNovaManualRotation(KisNovaManualRotation::instance()->angle());
+ 
+     return pi;
+ }
+diff --git a/libs/ui/tool/kis_tool_freehand.cc b/libs/ui/tool/kis_tool_freehand.cc
+--- a/libs/ui/tool/kis_tool_freehand.cc
++++ b/libs/ui/tool/kis_tool_freehand.cc
+@@ -51,6 +51,7 @@
+ #include "kis_tool_freehand_helper.h"
+ #include "strokes/freehand_stroke.h"
+ #include "kis_tool_utils.h"
++#include "KisNovaManualRotation.h"
+ 
+ using namespace std::placeholders; // For _1 placeholder
+ 
+@@ -92,6 +93,11 @@
+ 
+     connect(provider, SIGNAL(sigEffectiveCompositeOpChanged()), SLOT(explicitUpdateOutline()));
+     connect(provider, SIGNAL(sigEffectiveCompositeOpChanged()), SLOT(resetCursorStyle()));
++    // Krita Nova (patch 150): before the outline update, it needs the angle of the new preset
++    connect(provider, &KisCanvasResourceProvider::sigPaintOpPresetChanged,
++            KisNovaManualRotation::instance(), &KisNovaManualRotation::setPreset, Qt::UniqueConnection);
++    connect(KisNovaManualRotation::instance(), &KisNovaManualRotation::angleChanged,
++            this, &KisToolFreehand::slotNovaManualRotationChanged);
+     connect(provider, SIGNAL(sigPaintOpPresetChanged(KisPaintOpPresetSP)), SLOT(explicitUpdateOutline()));
+     connect(provider, SIGNAL(sigPaintOpPresetChanged(KisPaintOpPresetSP)), SLOT(resetCursorStyle()));
+ 
+@@ -306,6 +312,7 @@
+ void KisToolFreehand::endStroke()
+ {
+     m_helper->endPaint();
++    KisNovaManualRotation::instance()->endStroke(); // after the last dabs are placed
+     bool paintOpIgnoredEvent = currentPaintOpPreset()->settings()->mouseReleaseEvent();
+     Q_UNUSED(paintOpIgnoredEvent);
+ }
+@@ -351,9 +358,20 @@
+         canvas2->viewManager()->disableControls();
+     }
+ 
++    // Krita Nova (patch 150): A and Z turn the tip during the stroke
++    KisNovaManualRotation::instance()->beginStroke(currentPaintOpPreset());
++
+     initStroke(event);
+ }
+ 
++void KisToolFreehand::slotNovaManualRotationChanged()
++{
++    // the pen may be standing still, no move event will update the outline
++    if (mode() == KisTool::PAINT_MODE) {
++        explicitUpdateOutline();
++    }
++}
++
+ void KisToolFreehand::continuePrimaryAction(KoPointerEvent *event)
+ {
+     CHECK_MODE_SANITY_OR_RETURN(KisTool::PAINT_MODE);
+diff --git a/libs/ui/tool/kis_tool_freehand.h b/libs/ui/tool/kis_tool_freehand.h
+--- a/libs/ui/tool/kis_tool_freehand.h
++++ b/libs/ui/tool/kis_tool_freehand.h
+@@ -110,6 +110,7 @@
+ 
+ private Q_SLOTS:
+     void updateMaskSyntheticEventsFromTouch();
++    void slotNovaManualRotationChanged();
+ 
+ protected:
+     friend class KisViewManager;
+diff --git a/libs/ui/tool/kis_tool_freehand_helper.cpp b/libs/ui/tool/kis_tool_freehand_helper.cpp
+--- a/libs/ui/tool/kis_tool_freehand_helper.cpp
++++ b/libs/ui/tool/kis_tool_freehand_helper.cpp
+@@ -27,6 +27,7 @@
+ #include "kis_stabilized_events_sampler.h"
+ #include "KisStabilizerDelayedPaintHelper.h"
+ #include "kis_config.h"
++#include "KisNovaManualRotation.h"
+ 
+ #include "kis_random_source.h"
+ #include "KisPerStrokeRandomSource.h"
+@@ -229,6 +230,9 @@
+         info = m_d->infoBuilder->hover(savedCursorPos, event, !m_d->strokeInfos.isEmpty());
+     }
+ 
++    // Krita Nova (patch 150): the tip may have been turned since the last event
++    info.setNovaManualRotation(KisNovaManualRotation::instance()->angle());
++
+     KisPaintInformation::DistanceInformationRegistrar registrar =
+         info.registerDistanceInformation(&distanceInfo);
+ 
+@@ -828,6 +832,7 @@
+     result.setCanvasRotation(lastPaintInfo.canvasRotation());
+     result.setCanvasMirroredH(lastPaintInfo.canvasMirroredH());
+     result.setCanvasMirroredV(lastPaintInfo.canvasMirroredV());
++    result.setNovaManualRotation(KisNovaManualRotation::instance()->angle());
+ 
+     if (queue.size() > 1) {
+         QQueue<KisPaintInformation>::const_iterator it = queue.constBegin();
+@@ -994,6 +999,7 @@
+         nextPaint.setCanvasRotation(prevPaint.canvasRotation());
+         nextPaint.setCanvasMirroredH(prevPaint.canvasMirroredH());
+         nextPaint.setCanvasMirroredV(prevPaint.canvasMirroredV());
++        nextPaint.setNovaManualRotation(KisNovaManualRotation::instance()->angle());
+         paint(nextPaint);
+     }
+ }
+diff --git a/plugins/paintops/libpaintop/CMakeLists.txt b/plugins/paintops/libpaintop/CMakeLists.txt
+--- a/plugins/paintops/libpaintop/CMakeLists.txt
++++ b/plugins/paintops/libpaintop/CMakeLists.txt
+@@ -101,8 +101,10 @@
+     KisDynamicSensorFactoryFade.cpp
+     KisDynamicSensorFactoryDistance.cpp
+     KisDynamicSensorFactoryDrawingAngle.cpp
++    KisDynamicSensorFactoryManualRotation.cpp
+     KisSensorWithLengthModel.cpp
+     KisDrawingAngleSensorModel.cpp
++    KisManualRotationSensorModel.cpp
+     KisTextBrushModel.cpp
+ )
+ 
+diff --git a/plugins/paintops/libpaintop/KisDynamicSensorFactoryManualRotation.cpp b/plugins/paintops/libpaintop/KisDynamicSensorFactoryManualRotation.cpp
+new file mode 100644
+--- /dev/null
++++ b/plugins/paintops/libpaintop/KisDynamicSensorFactoryManualRotation.cpp
+@@ -0,0 +1,107 @@
++/*
++ *  SPDX-FileCopyrightText: 2026 Krita Nova
++ *
++ *  SPDX-License-Identifier: GPL-2.0-or-later
++ */
++#include "KisDynamicSensorFactoryManualRotation.h"
++
++#include <QCheckBox>
++#include <QDebug>
++#include <QLabel>
++#include <QPushButton>
++#include <QVBoxLayout>
++#include <kis_slider_spin_box.h>
++
++#include <tool/KisNovaManualRotation.h>
++
++#include "KisDynamicSensorIds.h"
++#include "KisKritaSensorPack.h"
++#include "KisManualRotationSensorModel.h"
++#include "KisWidgetConnectionUtils.h"
++
++namespace {
++    auto safeDereferenceManualRotationSensor = lager::lenses::getset(
++    [](const KisCurveOptionDataCommon &data) -> KisManualRotationSensorData {
++        const KisKritaSensorPack *pack = dynamic_cast<const KisKritaSensorPack*>(data.sensorData.constData());
++        if (pack) {
++            return pack->constSensorsStruct().sensorManualRotation;
++        } else {
++            qWarning() << "safeDereferenceManualRotationSensor(get): failed to get a Krita sensor data";
++            return KisManualRotationSensorData();
++        }
++    },
++    [](KisCurveOptionDataCommon data, KisManualRotationSensorData sensor) -> KisCurveOptionDataCommon {
++        KisKritaSensorPack *pack = dynamic_cast<KisKritaSensorPack*>(data.sensorData.data());
++        if (pack) {
++            pack->sensorsStruct().sensorManualRotation = sensor;
++        } else {
++            qWarning() << "safeDereferenceManualRotationSensor(set): failed to get a Krita sensor data";
++        }
++        return data;
++    });
++}
++
++KisDynamicSensorFactoryManualRotation::KisDynamicSensorFactoryManualRotation()
++    : KisSimpleDynamicSensorFactory(ManualRotationId.id(), 0, 360, i18n("0°"), i18n("360°"), i18n("°"))
++{
++}
++
++QWidget *KisDynamicSensorFactoryManualRotation::createConfigWidget(lager::cursor<KisCurveOptionDataCommon> data, QWidget *parent)
++{
++    QWidget *widget = new QWidget(parent);
++
++    KisManualRotationSensorModel *model =
++        new KisManualRotationSensorModel(data.zoom(safeDereferenceManualRotationSensor), widget);
++
++    using namespace KisWidgetConnectionUtils;
++
++    QLabel *hint = new QLabel(i18n("While painting: A turns the tip counterclockwise, Z clockwise."), widget);
++    hint->setWordWrap(true);
++
++    KisDoubleSliderSpinBox *step = new KisDoubleSliderSpinBox(widget);
++    step->setRange(0.1, 90.0, 1);
++    step->setSoftMaximum(45.0);
++    step->setSingleStep(1.0);
++    step->setPrefix(i18n("Step: "));
++    step->setSuffix(i18n("°"));
++    step->setToolTip(i18n("How far one press of A or Z turns the brush tip"));
++    connectControl(step, model, "angleStep");
++
++    KisDoubleSliderSpinBox *delay = new KisDoubleSliderSpinBox(widget);
++    delay->setRange(0.1, 3.0, 2);
++    delay->setSingleStep(0.1);
++    delay->setPrefix(i18n("Hold: "));
++    delay->setSuffix(i18nc("seconds", " s"));
++    delay->setToolTip(i18n("Holding A or Z longer than this turns the brush tip continuously"));
++    connectControl(delay, model, "holdDelay");
++
++    KisDoubleSliderSpinBox *speed = new KisDoubleSliderSpinBox(widget);
++    speed->setRange(1.0, 720.0, 0);
++    speed->setSoftMaximum(360.0);
++    speed->setSingleStep(5.0);
++    speed->setPrefix(i18n("Speed: "));
++    speed->setSuffix(i18nc("degrees per second", "°/s"));
++    speed->setToolTip(i18n("How fast the brush tip turns while A or Z is held"));
++    connectControl(speed, model, "turnSpeed");
++
++    QCheckBox *reset = new QCheckBox(i18n("Reset each stroke"), widget);
++    reset->setToolTip(i18n("Every stroke starts at the original angle. When off, the next stroke goes on at the last angle"));
++    connectControl(reset, model, "resetEachStroke");
++
++    QPushButton *resetNow = new QPushButton(i18n("Reset angle now"), widget);
++    resetNow->setToolTip(i18n("Turn the brush tip back to its original angle"));
++    QObject::connect(resetNow, &QPushButton::clicked,
++                     KisNovaManualRotation::instance(), &KisNovaManualRotation::resetAngle);
++
++    QVBoxLayout *layout = new QVBoxLayout(widget);
++    layout->setContentsMargins(0, 0, 0, 0);
++    layout->setSpacing(8);
++    layout->addWidget(hint);
++    layout->addWidget(step);
++    layout->addWidget(delay);
++    layout->addWidget(speed);
++    layout->addWidget(reset);
++    layout->addWidget(resetNow);
++
++    return widget;
++}
+diff --git a/plugins/paintops/libpaintop/KisDynamicSensorFactoryManualRotation.h b/plugins/paintops/libpaintop/KisDynamicSensorFactoryManualRotation.h
+new file mode 100644
+--- /dev/null
++++ b/plugins/paintops/libpaintop/KisDynamicSensorFactoryManualRotation.h
+@@ -0,0 +1,19 @@
++/*
++ *  SPDX-FileCopyrightText: 2026 Krita Nova
++ *
++ *  SPDX-License-Identifier: GPL-2.0-or-later
++ */
++#ifndef KISDYNAMICSENSORFACTORYMANUALROTATION_H
++#define KISDYNAMICSENSORFACTORYMANUALROTATION_H
++
++#include "KisSimpleDynamicSensorFactory.h"
++
++/// Krita Nova (patch 150)
++class PAINTOP_EXPORT KisDynamicSensorFactoryManualRotation : public KisSimpleDynamicSensorFactory
++{
++public:
++    KisDynamicSensorFactoryManualRotation();
++    QWidget* createConfigWidget(lager::cursor<KisCurveOptionDataCommon> data, QWidget*parent) override;
++};
++
++#endif // KISDYNAMICSENSORFACTORYMANUALROTATION_H
+diff --git a/plugins/paintops/libpaintop/KisDynamicSensorFactoryRegistry.cpp b/plugins/paintops/libpaintop/KisDynamicSensorFactoryRegistry.cpp
+--- a/plugins/paintops/libpaintop/KisDynamicSensorFactoryRegistry.cpp
++++ b/plugins/paintops/libpaintop/KisDynamicSensorFactoryRegistry.cpp
+@@ -12,6 +12,7 @@
+ #include <KisDynamicSensorFactoryFade.h>
+ #include <KisDynamicSensorFactoryDistance.h>
+ #include <KisDynamicSensorFactoryDrawingAngle.h>
++#include <KisDynamicSensorFactoryManualRotation.h>
+ 
+ Q_GLOBAL_STATIC(KisDynamicSensorFactoryRegistry, s_instance)
+ 
+@@ -34,6 +35,7 @@
+     add(new KisDynamicSensorFactoryFade());
+     add(new KisDynamicSensorFactoryDistance());
+     add(new KisDynamicSensorFactoryDrawingAngle());
++    add(new KisDynamicSensorFactoryManualRotation());
+     add(new KisDynamicSensorFactoryTime());
+ }
+ 
+diff --git a/plugins/paintops/libpaintop/KisDynamicSensorIds.h b/plugins/paintops/libpaintop/KisDynamicSensorIds.h
+--- a/plugins/paintops/libpaintop/KisDynamicSensorIds.h
++++ b/plugins/paintops/libpaintop/KisDynamicSensorIds.h
+@@ -30,6 +30,8 @@
+ const KoID TiltDirectionId("ascension", ki18nc("Context: dynamic sensors", "Tilt direction")); /// < number depending on the X and Y tilt, tilt direction is 0 when stylus nib points to you and changes clockwise from -180 to +180.
+ const KoID TiltElevationId("declination", ki18nc("Context: dynamic sensors", "Tilt elevation")); /// < tilt elevation is 90 when stylus is perpendicular to tablet and 0 when it's parallel to tablet
+ 
++const KoID ManualRotationId("manualrotation", ki18nc("Context: dynamic sensors", "Manual")); ///< Krita Nova (patch 150): turned with A and Z while painting, only for the Rotation option
++
+ const KoID PerspectiveId("perspective", ki18nc("Context: dynamic sensors", "Perspective")); ///< number depending on the distance on the perspective grid
+ const KoID TangentialPressureId("tangentialpressure", ki18nc("Context: dynamic sensors", "Tangential pressure")); ///< the wheel on an airbrush device
+ const KoID SensorsListId("sensorslist", "SHOULD NOT APPEAR IN THE UI !"); ///< this a non user-visible sensor that can store a list of other sensors, and multiply their output
+diff --git a/plugins/paintops/libpaintop/KisKritaSensorPack.cpp b/plugins/paintops/libpaintop/KisKritaSensorPack.cpp
+--- a/plugins/paintops/libpaintop/KisKritaSensorPack.cpp
++++ b/plugins/paintops/libpaintop/KisKritaSensorPack.cpp
+@@ -22,7 +22,7 @@
+ {
+     std::vector<SensorData*> result;
+ 
+-    result.reserve(16);
++    result.reserve(17);
+ 
+     result.push_back(&data->sensorPressure);
+     result.push_back(&data->sensorPressureIn);
+@@ -34,6 +34,7 @@
+     result.push_back(&data->sensorTiltDirection);
+     result.push_back(&data->sensorTiltElevation);
+     result.push_back(&data->sensorRotation);
++    result.push_back(&data->sensorManualRotation);
+ 
+     result.push_back(&data->sensorFuzzyPerDab);
+     result.push_back(&data->sensorFuzzyPerStroke);
+diff --git a/plugins/paintops/libpaintop/KisKritaSensorPack.h b/plugins/paintops/libpaintop/KisKritaSensorPack.h
+--- a/plugins/paintops/libpaintop/KisKritaSensorPack.h
++++ b/plugins/paintops/libpaintop/KisKritaSensorPack.h
+@@ -34,7 +34,8 @@
+             lhs.sensorFuzzyPerStroke == rhs.sensorFuzzyPerStroke &&
+             lhs.sensorFade == rhs.sensorFade &&
+             lhs.sensorPerspective == rhs.sensorPerspective &&
+-            lhs.sensorTangentialPressure == rhs.sensorTangentialPressure;   
++            lhs.sensorTangentialPressure == rhs.sensorTangentialPressure &&
++            lhs.sensorManualRotation == rhs.sensorManualRotation;   
+     }
+ 
+     KisSensorData sensorPressure;
+@@ -53,6 +54,7 @@
+     KisSensorWithLengthData sensorFade;
+     KisSensorData sensorPerspective;
+     KisSensorData sensorTangentialPressure;
++    KisManualRotationSensorData sensorManualRotation; ///< Krita Nova (patch 150)
+ };
+ 
+ class PAINTOP_EXPORT KisKritaSensorPack : public KisSensorPackInterface
+diff --git a/plugins/paintops/libpaintop/KisManualRotationSensorModel.cpp b/plugins/paintops/libpaintop/KisManualRotationSensorModel.cpp
+new file mode 100644
+--- /dev/null
++++ b/plugins/paintops/libpaintop/KisManualRotationSensorModel.cpp
+@@ -0,0 +1,20 @@
++/*
++ *  SPDX-FileCopyrightText: 2026 Krita Nova
++ *
++ *  SPDX-License-Identifier: GPL-2.0-or-later
++ */
++#include "KisManualRotationSensorModel.h"
++
++KisManualRotationSensorModel::KisManualRotationSensorModel(lager::cursor<KisManualRotationSensorData> data, QObject *parent)
++    : QObject(parent)
++    , m_data{data}
++    , LAGER_QT(angleStep) {m_data[&KisManualRotationSensorData::angleStep]}
++    , LAGER_QT(holdDelay) {m_data[&KisManualRotationSensorData::holdDelay]}
++    , LAGER_QT(turnSpeed) {m_data[&KisManualRotationSensorData::turnSpeed]}
++    , LAGER_QT(resetEachStroke) {m_data[&KisManualRotationSensorData::resetEachStroke]}
++{
++}
++
++KisManualRotationSensorModel::~KisManualRotationSensorModel()
++{
++}
+diff --git a/plugins/paintops/libpaintop/KisManualRotationSensorModel.h b/plugins/paintops/libpaintop/KisManualRotationSensorModel.h
+new file mode 100644
+--- /dev/null
++++ b/plugins/paintops/libpaintop/KisManualRotationSensorModel.h
+@@ -0,0 +1,33 @@
++/*
++ *  SPDX-FileCopyrightText: 2026 Krita Nova
++ *
++ *  SPDX-License-Identifier: GPL-2.0-or-later
++ */
++#ifndef KISMANUALROTATIONSENSORMODEL_H
++#define KISMANUALROTATIONSENSORMODEL_H
++
++#include "kritapaintop_export.h"
++
++#include <KisCurveOptionData.h>
++#include <lager/cursor.hpp>
++#include <lager/extra/qt.hpp>
++
++#include <QObject>
++
++/// Krita Nova (patch 150)
++class PAINTOP_EXPORT KisManualRotationSensorModel : public QObject
++{
++    Q_OBJECT
++public:
++    KisManualRotationSensorModel(lager::cursor<KisManualRotationSensorData> data, QObject *parent);
++    ~KisManualRotationSensorModel();
++
++    // the state must be declared **before** any cursors or readers
++    lager::cursor<KisManualRotationSensorData> m_data;
++    LAGER_QT_CURSOR(qreal, angleStep);
++    LAGER_QT_CURSOR(qreal, holdDelay);
++    LAGER_QT_CURSOR(qreal, turnSpeed);
++    LAGER_QT_CURSOR(bool, resetEachStroke);
++};
++
++#endif // KISMANUALROTATIONSENSORMODEL_H
+diff --git a/plugins/paintops/libpaintop/KisMultiSensorsSelector.cpp b/plugins/paintops/libpaintop/KisMultiSensorsSelector.cpp
+--- a/plugins/paintops/libpaintop/KisMultiSensorsSelector.cpp
++++ b/plugins/paintops/libpaintop/KisMultiSensorsSelector.cpp
+@@ -10,6 +10,7 @@
+ #include "ui_wdgmultisensorsselector.h"
+ #include "KisMultiSensorsModel.h"
+ #include <KisDynamicSensorFactoryRegistry.h>
++#include <KisDynamicSensorIds.h>
+ 
+ 
+ struct KisMultiSensorsSelector::Private {
+@@ -21,6 +22,15 @@
+     QHBoxLayout* layout;
+ };
+ 
++namespace {
++/// Krita Nova (patch 150): "Manual" turns the brush tip, it is listed for the
++/// Rotation option only
++bool isSensorListed(const KisCurveOptionDataCommon &data, const KisSensorData *sensor)
++{
++    return sensor->id != ManualRotationId || data.id.id() == "Rotation";
++}
++}
++
+ auto sensorsLens = lager::lenses::getset(
+     [](const KisCurveOptionDataCommon &data) -> KisMultiSensorsModel::MultiSensorData {
+         std::vector<const KisSensorData*> srcSensors = data.sensors();
+@@ -29,12 +39,16 @@
+         sensors.reserve(srcSensors.size());
+ 
+         Q_FOREACH(const KisSensorData* srcSensor, srcSensors) {
++            if (!isSensorListed(data, srcSensor)) continue;
+             sensors.emplace_back(srcSensor->id, srcSensor->isActive);
+         }
+         return sensors;
+     },
+     [](KisCurveOptionDataCommon data, KisMultiSensorsModel::MultiSensorData sensors) -> KisCurveOptionDataCommon {
+-        std::vector<KisSensorData*> parentSensors = data.sensors();
++        std::vector<KisSensorData*> parentSensors;
++        Q_FOREACH (KisSensorData *sensor, data.sensors()) {
++            if (isSensorListed(data, sensor)) parentSensors.push_back(sensor);
++        }
+ 
+         KIS_SAFE_ASSERT_RECOVER_RETURN_VALUE(parentSensors.size() == sensors.size(), data);
+ 
+diff --git a/plugins/paintops/libpaintop/KisRotationOption.cpp b/plugins/paintops/libpaintop/KisRotationOption.cpp
+--- a/plugins/paintops/libpaintop/KisRotationOption.cpp
++++ b/plugins/paintops/libpaintop/KisRotationOption.cpp
+@@ -12,6 +12,7 @@
+ #include <kis_paintop.h>
+ 
+ #include <KisPaintOpOptionUtils.h>
++#include <KisDynamicSensorIds.h>
+ namespace kpou = KisPaintOpOptionUtils;
+ 
+ 
+@@ -29,6 +30,17 @@
+              !data.sensorStruct().sensorDrawingAngle.lockedAngleMode;
+         m_fanCornersStep = qreal(data.sensorStruct().sensorDrawingAngle.fanCornersStep);
+     }
++
++    // Krita Nova (patch 150)
++    if (data.useCurve && data.sensorStruct().sensorManualRotation.isActive) {
++        m_manualRotation = true;
++        m_onlyManualRotation = true;
++        Q_FOREACH (const KisSensorData *sensor, data.sensors()) {
++            if (sensor->isActive && sensor->id != ManualRotationId) {
++                m_onlyManualRotation = false;
++            }
++        }
++    }
+ }
+ 
+ qreal KisRotationOption::apply(const KisPaintInformation & info) const
+@@ -37,6 +49,17 @@
+ 
+     const bool absoluteAxesFlipped = info.canvasMirroredH() != info.canvasMirroredV();
+ 
++    // Krita Nova (patch 150): the "Manual" sensor adds its exact angle (no
++    // curve, no strength) to what the other sensors give, or to the tip's own
++    // angle when it is alone. Positive is counterclockwise; on a mirrored
++    // canvas (or for the mirrored hand of a symmetric stroke) the other way
++    const qreal manualAngle = m_manualRotation ?
++        kisDegreesToRadians((absoluteAxesFlipped ? -1.0 : 1.0) * info.novaManualRotation()) : 0.0;
++
++    if (m_onlyManualRotation) {
++        return normalizeAngle(kisDegreesToRadians(info.canvasRotation()) + manualAngle);
++    }
++
+     const qreal normalizedBaseAngle = -info.canvasRotation() / 360.0;
+ 
+     // we should invert scaling part because it is expected
+@@ -49,7 +72,7 @@
+     /// we measure rotation in the opposite direction relative Qt's way
+     value = 1.0 - value;
+ 
+-    return normalizeAngle(value * M_PI);
++    return normalizeAngle(value * M_PI + manualAngle);
+  }
+ 
+ void KisRotationOption::applyFanCornersInfo(KisPaintOp *op)
+diff --git a/plugins/paintops/libpaintop/KisRotationOption.h b/plugins/paintops/libpaintop/KisRotationOption.h
+--- a/plugins/paintops/libpaintop/KisRotationOption.h
++++ b/plugins/paintops/libpaintop/KisRotationOption.h
+@@ -24,6 +24,10 @@
+ private:
+     bool m_fanCornersEnabled {false};
+     qreal m_fanCornersStep {30.0};
++
++    // Krita Nova (patch 150): the "Manual" sensor
++    bool m_manualRotation {false};
++    bool m_onlyManualRotation {false};
+ };
+ 
+ #endif // KISROTATIONOPTION_H
+diff --git a/plugins/paintops/libpaintop/KisSensorData.cpp b/plugins/paintops/libpaintop/KisSensorData.cpp
+--- a/plugins/paintops/libpaintop/KisSensorData.cpp
++++ b/plugins/paintops/libpaintop/KisSensorData.cpp
+@@ -140,3 +140,41 @@
+ {
+     *this = KisDrawingAngleSensorData();
+ }
++
++KisManualRotationSensorData::KisManualRotationSensorData()
++    : KisSensorData(ManualRotationId)
++{
++}
++
++void KisManualRotationSensorData::write(QDomDocument &doc, QDomElement &e) const
++{
++    KisSensorData::write(doc, e);
++    e.setAttribute("angleStep", angleStep);
++    e.setAttribute("holdDelay", holdDelay);
++    e.setAttribute("turnSpeed", turnSpeed);
++    e.setAttribute("resetEachStroke", int(resetEachStroke));
++}
++
++void KisManualRotationSensorData::read(const QDomElement &e)
++{
++    reset();
++    KisSensorData::read(e);
++
++    if (e.hasAttribute("angleStep")) {
++        angleStep = e.attribute("angleStep").toDouble();
++    }
++    if (e.hasAttribute("holdDelay")) {
++        holdDelay = e.attribute("holdDelay").toDouble();
++    }
++    if (e.hasAttribute("turnSpeed")) {
++        turnSpeed = e.attribute("turnSpeed").toDouble();
++    }
++    if (e.hasAttribute("resetEachStroke")) {
++        resetEachStroke = e.attribute("resetEachStroke").toInt();
++    }
++}
++
++void KisManualRotationSensorData::reset()
++{
++    *this = KisManualRotationSensorData();
++}
+diff --git a/plugins/paintops/libpaintop/KisSensorData.h b/plugins/paintops/libpaintop/KisSensorData.h
+--- a/plugins/paintops/libpaintop/KisSensorData.h
++++ b/plugins/paintops/libpaintop/KisSensorData.h
+@@ -79,4 +79,28 @@
+     bool lockedAngleMode = false;
+ };
+ 
++/// Krita Nova (patch 150): the "Manual" sensor of the Rotation option. The
++/// attributes are also read by KisNovaManualRotation (kritaui)
++struct PAINTOP_EXPORT KisManualRotationSensorData : public KisSensorData, public boost::equality_comparable<KisManualRotationSensorData>
++{
++    KisManualRotationSensorData();
++
++    inline friend bool operator==(const KisManualRotationSensorData &lhs, const KisManualRotationSensorData &rhs) {
++        return *static_cast<const KisSensorData*>(&lhs) == *static_cast<const KisSensorData*>(&rhs) &&
++                qFuzzyCompare(lhs.angleStep, rhs.angleStep) &&
++                qFuzzyCompare(lhs.holdDelay, rhs.holdDelay) &&
++                qFuzzyCompare(lhs.turnSpeed, rhs.turnSpeed) &&
++                lhs.resetEachStroke == rhs.resetEachStroke;
++    }
++
++    void write(QDomDocument& doc, QDomElement &e) const override;
++    void read(const QDomElement &e) override;
++    void reset() override;
++
++    qreal angleStep = 1.0; // degrees per key press
++    qreal holdDelay = 0.5; // seconds before a held key turns continuously
++    qreal turnSpeed = 20.0; // degrees per second
++    bool resetEachStroke = false;
++};
++
+ #endif // KISSENSORDATA_H
