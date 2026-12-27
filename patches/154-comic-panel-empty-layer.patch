@@ -1,0 +1,215 @@
+Krita Nova 154 - Comic Panel tool: works on an empty vector layer
+
+The tool cuts the vector shapes of a layer into panels; on an empty layer
+it silently did nothing. Now the first line dragged on a vector layer
+without shapes (texts do not count) makes a panel of the whole page, white
+with a black outline (at least 3 px, 0.2% of the page's longer side), and
+cuts it, wherever the line starts and ends. One undo step. A mere click
+makes nothing. New panels are under the layer's texts.
+
+A message says why when nothing can happen: the layer is locked or hidden,
+or there are no panels yet for removing a gap.
+
+diff --git a/plugins/tools/tool_knife/CutThroughShapeStrategy.h b/plugins/tools/tool_knife/CutThroughShapeStrategy.h
+--- a/plugins/tools/tool_knife/CutThroughShapeStrategy.h
++++ b/plugins/tools/tool_knife/CutThroughShapeStrategy.h
+@@ -20,6 +20,8 @@
+ 
+ 
+ 
++class KoPathShape;
++
+ class CutThroughShapeStrategy : public KoInteractionStrategy
+ {
+ public:
+@@ -27,6 +29,10 @@
+ 
+     ~CutThroughShapeStrategy() override;
+ 
++    /// Krita Nova (patch 154): true if there is something that can be a panel
++    /// (not only texts, or nothing at all)
++    static bool hasPanels(const QList<KoShape *> &shapes);
++
+ 
+     KUndo2Command *createCommand() override;
+ 
+@@ -36,6 +42,9 @@
+ 
+ private:
+ 
++    /// Krita Nova (patch 154): a panel that covers the whole page
++    KoPathShape *createPagePanel() const;
++
+     qreal gutterWidthInDocumentCoordinates(qreal lineAngle);
+     qreal calculateLineAngle(QPointF start, QPointF end);
+ 
+diff --git a/plugins/tools/tool_knife/CutThroughShapeStrategy.cpp b/plugins/tools/tool_knife/CutThroughShapeStrategy.cpp
+--- a/plugins/tools/tool_knife/CutThroughShapeStrategy.cpp
++++ b/plugins/tools/tool_knife/CutThroughShapeStrategy.cpp
+@@ -26,6 +26,15 @@
+ #include <QtMath>
+ #include <KoSvgTextShape.h>
+ #include <KoColorDisplayRendererInterface.h>
++#include <KoColorBackground.h>
++#include <KoShapeGroup.h>
++#include <KoShapeLayer.h>
++#include <KoShapeStroke.h>
++#include <KisViewManager.h>
++#include <kis_canvas_resource_provider.h>
++#include <kis_coordinates_converter.h>
++#include <kis_image.h>
++#include <kis_shape_layer.h>
+ 
+ 
+ CutThroughShapeStrategy::CutThroughShapeStrategy(KoToolBase *tool, KoSelection *selection, const QList<KoShape *> &shapes, QPointF startPoint, const GutterWidthsConfig &width)
+@@ -43,6 +52,47 @@
+ 
+ }
+ 
++bool CutThroughShapeStrategy::hasPanels(const QList<KoShape *> &shapes)
++{
++    Q_FOREACH (KoShape *shape, shapes) {
++        if (!dynamic_cast<KoSvgTextShape*>(shape) &&
++            !dynamic_cast<KoShapeGroup*>(shape) &&
++            !dynamic_cast<KoShapeLayer*>(shape)) {
++            return true;
++        }
++    }
++    return false;
++}
++
++KoPathShape *CutThroughShapeStrategy::createPagePanel() const
++{
++    KisCanvas2 *kisCanvas = static_cast<KisCanvas2 *>(tool()->canvas());
++    const QRectF imageRect = kisCanvas->image()->bounds();
++
++    // visible on any background; the width goes with the size of the page
++    const qreal lineWidth = qMax(3.0, 0.002 * qMax(imageRect.width(), imageRect.height()));
++    const QLineF widthLine =
++        kisCanvas->coordinatesConverter()->imageToDocument(QLineF(QPointF(0, 0), QPointF(0, lineWidth)));
++
++    QPainterPath path;
++    path.addRect(kisCanvas->coordinatesConverter()->imageToDocument(imageRect));
++
++    KoPathShape *shape = KoPathShape::createShapeFromPainterPath(path);
++    shape->closeMerge();
++    shape->setBackground(QSharedPointer<KoShapeBackground>(new KoColorBackground(Qt::white)));
++    KoShapeStrokeSP stroke(new KoShapeStroke(widthLine.length(), Qt::black));
++    stroke->setJoinStyle(Qt::MiterJoin);
++    shape->setStroke(stroke);
++
++    // under the texts of the layer
++    int zIndex = 0;
++    Q_FOREACH (const KoShape *other, m_allShapes) {
++        zIndex = qMin(zIndex, int(other->zIndex()) - 1);
++    }
++    shape->setZIndex(zIndex);
++    return shape;
++}
++
+ KUndo2Command *CutThroughShapeStrategy::createCommand()
+ {
+     // TODO: undoing
+@@ -198,9 +248,21 @@
+     QList<QPainterPath> srcOutlines;
+     QRectF outlineRect;
+ 
+-    if (m_allShapes.length() == 0) {
+-        qCritical() << "No shapes are available";
+-        return;
++    // Krita Nova (patch 154): a layer without any panel gets one that covers
++    // the whole page, and that one is cut. Not for a mere click.
++    std::unique_ptr<KoPathShape> pagePanel;
++    KisShapeLayer *pageLayer = nullptr;
++    if (!hasPanels(m_allShapes)) {
++        const QLineF dragged =
++            kisCanvas->coordinatesConverter()->documentToWidget(QLineF(m_startPoint, m_endPoint));
++        if (dragged.length() < 5) return;
++
++        KisNodeSP node = kisCanvas->viewManager()->canvasResourceProvider()->currentNode();
++        pageLayer = qobject_cast<KisShapeLayer*>(node.data());
++        if (!pageLayer || !pageLayer->isEditable()) return;
++
++        pagePanel.reset(createPagePanel());
++        m_allShapes << pagePanel.get();
+     }
+ 
+     initializeOutlineObjects(booleanWorkaroundTransform, m_allShapes, srcOutlines, outlineRect);
+@@ -265,6 +327,12 @@
+         bool skipThisShape = !willShapeBeCutGeneral(referenceShape, srcOutlines[i], checkGapLineRect, gapLineRect);
+         skipThisShape = skipThisShape || !willShapeBeCutPrecise(srcOutlines[i], gapLine, leftLine, rightLine, gapLinePolygon);
+ 
++        // the new page panel is cut wherever the line starts and ends
++        const bool isPagePanel = pagePanel && referenceShape == pagePanel.get();
++        if (isPagePanel) {
++            skipThisShape = false;
++        }
++
+         if (skipThisShape) {
+             if (wasSelected) {
+                 newSelectedShapes << referenceShape;
+@@ -305,7 +373,7 @@
+             shape->setStroke(referenceShape->stroke());
+             shape->setZIndex(referenceShape->zIndex());
+ 
+-            KoShapeContainer *parent = referenceShape->parent();
++            KoShapeContainer *parent = isPagePanel ? pageLayer : referenceShape->parent();
+ 
+             if (wasSelected) {
+                 newSelectedShapes << shape.get();
+@@ -317,16 +385,24 @@
+ 
+         // that happens no matter if there was any non-empty shape
+         // because if there is none, maybe they just were underneath the gap
+-        shapesToRemove << m_allShapes[i];
++        if (!isPagePanel) { // it was never added
++            shapesToRemove << m_allShapes[i];
++        }
+ 
+     }
+ 
+     if (affectedShapes > 0) {
+-        tool()->canvas()->shapeController()->removeShapes(shapesToRemove, cmd.get());
++        if (!shapesToRemove.isEmpty()) {
++            tool()->canvas()->shapeController()->removeShapes(shapesToRemove, cmd.get());
++        }
+         new KoKeepShapesSelectedCommand({}, newSelectedShapes, tool()->canvas()->selectedShapesProxy(), true, cmd.get());
+         tool()->canvas()->addCommand(cmd.release());
+     }
+ 
++    if (pagePanel) {
++        m_allShapes.removeAll(pagePanel.get()); // deleted now
++    }
++
+ 
+ 
+ }
+diff --git a/plugins/tools/tool_knife/KisToolKnife.cpp b/plugins/tools/tool_knife/KisToolKnife.cpp
+--- a/plugins/tools/tool_knife/KisToolKnife.cpp
++++ b/plugins/tools/tool_knife/KisToolKnife.cpp
+@@ -207,6 +207,25 @@
+         return;
+     }
+ 
++    // Krita Nova (patch 154): say why nothing would happen. (Cutting a layer
++    // without panels makes a panel of the whole page, see CutThroughShapeStrategy.)
++    if (!CutThroughShapeStrategy::hasPanels(canvas()->shapeManager()->shapes())) {
++        KisCanvas2 *kiscanvas = static_cast<KisCanvas2 *>(canvas());
++        KisNodeSP node = kiscanvas->viewManager()->canvasResourceProvider()->currentNode();
++
++        QString message;
++        if (m_d->optionsWidget->getToolMode() != KisToolKnifeOptionsWidget::ToolMode::AddGutter) {
++            message = i18n("There are no panels on this layer yet. Cut the page into panels first.");
++        } else if (node && !node->isEditable()) {
++            message = i18n("The layer is locked or hidden.");
++        }
++        if (!message.isEmpty()) {
++            kiscanvas->viewManager()->showFloatingMessage(message, QIcon(), 2000,
++                                                          KisFloatingMessage::Medium, Qt::AlignCenter);
++            return;
++        }
++    }
++
+     KoInteractionTool::mousePressEvent(event);
+ }
+ 
