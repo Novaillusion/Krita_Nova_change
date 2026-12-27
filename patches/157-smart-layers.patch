@@ -1,0 +1,1847 @@
+Krita Nova: smart layers (phase 1)
+
+A smart layer holds a whole document inside the .kra file, like the smart
+objects of Photoshop.
+
+- Layer > Convert > Convert to Smart Layer (also in the layer docker's menu),
+  for one or several layers or groups. A single layer's blending mode, opacity
+  and Inherit Alpha move to the smart layer.
+- Edit Smart Layer Contents: in the menus, the folder icon on the layer, or a
+  double click on its thumbnail (this also opens the file of a file layer). The
+  contents open in a tab; saving it updates the layer, as one undo step.
+- Closing the document asks first if such a tab has unsaved changes.
+- The Transform tool skips smart layers for now (add a transform mask).
+- Scaling, rotating and mirroring the image renders the layer again from its
+  contents.
+- In .kra it is a paint layer with extra attributes, so other versions of Krita
+  show its pixels; the contents are in <image>/smart/<id>.kra, once for all
+  the layers that share them.
+
+diff --git a/krita/CMakeLists.txt b/krita/CMakeLists.txt
+--- a/krita/CMakeLists.txt
++++ b/krita/CMakeLists.txt
+@@ -126,11 +126,11 @@
+ # make a change that applies to all systems, remove any conditions. The version
+ # you specify should always be one higher than any version number you see here,
+ # no matter what you're doing. Do not re-use versions.
+-set(KRITA5_XMLGUI_VERSION 547)
++set(KRITA5_XMLGUI_VERSION 548)
+ 
+ # After updating the version number properly, put the new hash that the CMake
+ # error lists as the "actual hash" here.
+-set(krita5_xmlgui_hash_expected "8f75589f7b17e9bf5edb4befb44197cc")
++set(krita5_xmlgui_hash_expected "c254870829c827c7bf7326dd6765a2b7")
+ 
+ # You can stop reading now, the stuff that follows doesn't need to be modified.
+ # ==============================================================================
+diff --git a/krita/krita.action b/krita/krita.action
+--- a/krita/krita.action
++++ b/krita/krita.action
+@@ -3149,6 +3149,30 @@
+       <isCheckable>false</isCheckable>
+       <statusTip/>
+     </Action>
++    <Action name="convert_to_smart_layer">
++      <icon></icon>
++      <text>Convert to S&amp;mart Layer</text>
++      <whatsThis/>
++      <toolTip>Puts the selected layers into one layer that keeps them inside and can be scaled without losing quality</toolTip>
++      <iconText>Convert to Smart Layer</iconText>
++      <activationFlags>100000</activationFlags>
++      <activationConditions>0</activationConditions>
++      <shortcut/>
++      <isCheckable>false</isCheckable>
++      <statusTip/>
++    </Action>
++    <Action name="edit_smart_layer_contents">
++      <icon></icon>
++      <text>&amp;Edit Smart Layer Contents</text>
++      <whatsThis/>
++      <toolTip>Opens the layers inside the smart layer in a tab of their own. Saving that tab updates the smart layer</toolTip>
++      <iconText>Edit Smart Layer Contents</iconText>
++      <activationFlags>100000</activationFlags>
++      <activationConditions>0</activationConditions>
++      <shortcut/>
++      <isCheckable>false</isCheckable>
++      <statusTip/>
++    </Action>
+     <Action name="import_layer_from_file">
+       <icon/>
+       <text>I&amp;mport Layer...</text>
+diff --git a/krita/krita5.xmlgui b/krita/krita5.xmlgui
+--- a/krita/krita5.xmlgui
++++ b/krita/krita5.xmlgui
+@@ -241,6 +241,8 @@
+         <Action name="convert_to_filter_mask"/>
+         <Action name="convert_to_selection_mask"/>
+         <Action name="convert_to_file_layer"/>
++        <Action name="convert_to_smart_layer"/>
++        <Action name="edit_smart_layer_contents"/>
+         <Action name="convert_group_to_animated"/>
+         <Action name="layercolorspaceconversion"/>
+       </Menu>
+diff --git a/krita/pics/layers/dark_smartLayer.svg b/krita/pics/layers/dark_smartLayer.svg
+new file mode 100644
+--- /dev/null
++++ b/krita/pics/layers/dark_smartLayer.svg
+@@ -0,0 +1 @@
++<svg xmlns="http://www.w3.org/2000/svg" width="12" height="12" viewBox="0 0 12 12"><!-- Krita Nova: a page that holds a picture of its own --><path fill="none" stroke="#373737" d="M7.5 1.5h-5v9h7v-7z"/><path fill="#373737" d="M7 1h.7L10 3.3V4H7zM4 6h4v3H4z"/></svg>
+diff --git a/krita/pics/layers/layers-icons.qrc b/krita/pics/layers/layers-icons.qrc
+--- a/krita/pics/layers/layers-icons.qrc
++++ b/krita/pics/layers/layers-icons.qrc
+@@ -16,6 +16,7 @@
+     <file>dark_groupLayer.svg</file>
+     <file>dark_paintLayer.svg</file>
+     <file>dark_selectionMask.svg</file>
++    <file>dark_smartLayer.svg</file>
+     <file>dark_transformMask.svg</file>
+     <file>dark_transparencyMask.svg</file>
+     <file>dark_vectorLayer.svg</file>
+@@ -30,6 +31,7 @@
+     <file>light_groupLayer.svg</file>
+     <file>light_paintLayer.svg</file>
+     <file>light_selectionMask.svg</file>
++    <file>light_smartLayer.svg</file>
+     <file>light_transformMask.svg</file>
+     <file>light_transparencyMask.svg</file>
+     <file>light_vectorLayer.svg</file>
+diff --git a/krita/pics/layers/light_smartLayer.svg b/krita/pics/layers/light_smartLayer.svg
+new file mode 100644
+--- /dev/null
++++ b/krita/pics/layers/light_smartLayer.svg
+@@ -0,0 +1 @@
++<svg xmlns="http://www.w3.org/2000/svg" width="12" height="12" viewBox="0 0 12 12"><!-- Krita Nova: a page that holds a picture of its own --><path fill="none" stroke="#d2d2d2" d="M7.5 1.5h-5v9h7v-7z"/><path fill="#d2d2d2" d="M7 1h.7L10 3.3V4H7zM4 6h4v3H4z"/></svg>
+diff --git a/libs/image/kis_external_layer_iface.h b/libs/image/kis_external_layer_iface.h
+--- a/libs/image/kis_external_layer_iface.h
++++ b/libs/image/kis_external_layer_iface.h
+@@ -45,6 +45,14 @@
+         return 0;
+     }
+ 
++    /**
++     * Krita Nova (patch 157): the layer is made of pixels, not of shapes in
++     * points: a change of the image's resolution alone does not move it.
++     */
++    virtual bool isPixelBased() const {
++        return false;
++    }
++
+     virtual bool supportsPerspectiveTransform() const {
+         return false;
+     }
+diff --git a/libs/image/processing/kis_transform_processing_visitor.cpp b/libs/image/processing/kis_transform_processing_visitor.cpp
+--- a/libs/image/processing/kis_transform_processing_visitor.cpp
++++ b/libs/image/processing/kis_transform_processing_visitor.cpp
+@@ -106,7 +106,7 @@
+                           m_angle, m_tx, m_ty, 0,
+                           m_filter);
+ 
+-    KUndo2Command* command = layer->transform(tw.transform() * m_shapesCorrection);
++    KUndo2Command* command = layer->transform(layer->isPixelBased() ? tw.transform() : tw.transform() * m_shapesCorrection);
+     if(command) {
+         undoAdapter->addCommand(command);
+     }
+diff --git a/libs/impex/KisExportCheckRegistry.cpp b/libs/impex/KisExportCheckRegistry.cpp
+--- a/libs/impex/KisExportCheckRegistry.cpp
++++ b/libs/impex/KisExportCheckRegistry.cpp
+@@ -116,6 +116,8 @@
+     add(chkFactory->id(), chkFactory);
+     chkFactory = new NodeTypeCheckFactory("KisFileLayer", i18n("File Layer"));
+     add(chkFactory->id(), chkFactory);
++    chkFactory = new NodeTypeCheckFactory("KisSmartLayer", i18n("Smart Layer"));
++    add(chkFactory->id(), chkFactory);
+     chkFactory = new NodeTypeCheckFactory("KisShapeLayer", i18n("Vector Layer"));
+     add(chkFactory->id(), chkFactory);
+     chkFactory = new NodeTypeCheckFactory("KisAdjustmentLayer", i18n("Filter Layer"));
+diff --git a/libs/libkis/Node.cpp b/libs/libkis/Node.cpp
+--- a/libs/libkis/Node.cpp
++++ b/libs/libkis/Node.cpp
+@@ -238,6 +238,7 @@
+             if ((type == "paintlayer" && !qobject_cast<const KisPaintLayer*>(nodeList.at(i))) ||
+                 (type == "vectorlayer" && !qobject_cast<const KisShapeLayer*>(nodeList.at(i))) ||
+                 (type == "grouplayer" && !qobject_cast<const KisGroupLayer*>(nodeList.at(i))) ||
++                (type == "smartlayer" && !nodeList.at(i)->inherits("KisSmartLayer")) ||
+                 (type == "filelayer" && !qobject_cast<const KisFileLayer*>(nodeList.at(i))) ||
+                 (type == "filterlayer" && !qobject_cast<const KisAdjustmentLayer*>(nodeList.at(i))) ||
+                 (type == "filllayer" && !qobject_cast<const KisGeneratorLayer*>(nodeList.at(i))) ||
+@@ -473,6 +474,9 @@
+     if (qobject_cast<const KisFileLayer*>(d->node)) {
+         return "filelayer";
+     }
++    if (d->node->inherits("KisSmartLayer")) {
++        return "smartlayer";
++    }
+     if (qobject_cast<const KisAdjustmentLayer*>(d->node)) {
+         return "filterlayer";
+     }
+diff --git a/libs/ui/CMakeLists.txt b/libs/ui/CMakeLists.txt
+--- a/libs/ui/CMakeLists.txt
++++ b/libs/ui/CMakeLists.txt
+@@ -116,6 +116,8 @@
+     kis_paint_ops_model.cpp
+     kis_custom_pattern.cc
+     kis_file_layer.cpp
++    KisSmartLayer.cpp
++    KisSmartContentsEditor.cpp
+     kis_change_file_layer_command.h
+     kis_safe_document_loader.cpp
+     kis_splash_screen.cpp
+diff --git a/libs/ui/KisSessionResource.cpp b/libs/ui/KisSessionResource.cpp
+--- a/libs/ui/KisSessionResource.cpp
++++ b/libs/ui/KisSessionResource.cpp
+@@ -7,7 +7,8 @@
+ 
+ #include <QDomElement>
+ 
+-#include <KisPart.h>
++#include "KisPart.h"
++#include "KisSmartContentsEditor.h"
+ #include <kis_properties_configuration.h>
+ #include <KisDocument.h>
+ 
+@@ -127,6 +128,8 @@
+     d->views.clear();
+     Q_FOREACH(const KisView *view, kisPart->views()) {
+         if (view->document()->path().isEmpty()) continue;
++        // Krita Nova (patch 157): a temporary file, gone after Krita quits
++        if (KisSmartContentsEditor::instance()->isContentsDocument(view->document())) continue;
+ 
+         auto viewData = Private::View();
+         viewData.windowId = view->mainWindow()->id();
+diff --git a/libs/ui/KisSmartContentsEditor.cpp b/libs/ui/KisSmartContentsEditor.cpp
+new file mode 100644
+--- /dev/null
++++ b/libs/ui/KisSmartContentsEditor.cpp
+@@ -0,0 +1,488 @@
++/*
++ *  SPDX-FileCopyrightText: 2026 Krita Nova
++ *
++ *  SPDX-License-Identifier: GPL-2.0-or-later
++ */
++#include "KisSmartContentsEditor.h"
++
++#include <QApplication>
++#include <QBitArray>
++#include <QFile>
++#include <QFileInfo>
++#include <QMessageBox>
++#include <QPointer>
++#include <QRegularExpression>
++#include <QTemporaryDir>
++#include <QTimer>
++
++#include <klocalizedstring.h>
++
++#include <KoColorSpace.h>
++#include <KoCompositeOpRegistry.h>
++#include <KoColorSpaceConstants.h>
++
++#include <KisImageBarrierLock.h>
++#include <kis_clone_layer.h>
++#include <kis_default_bounds.h>
++#include <kis_group_layer.h>
++#include <kis_icon_utils.h>
++#include <kis_image.h>
++#include <kis_layer_utils.h>
++#include <kis_paint_device.h>
++#include <kis_processing_applicator.h>
++
++#include "KisDocument.h"
++#include "KisMainWindow.h"
++#include "KisPart.h"
++#include "KisView.h"
++#include "KisViewManager.h"
++
++Q_GLOBAL_STATIC(KisSmartContentsEditor, s_instance)
++
++namespace {
++
++/// the visible pixels of the image, detached from it
++KisPaintDeviceSP copyProjection(KisImageSP image)
++{
++    KisLayerUtils::forceAllDelayedNodesUpdate(image->root());
++    image->waitForDone();
++
++    KisImageReadOnlyBarrierLock lock(image);
++
++    KisPaintDeviceSP projection = new KisPaintDevice(*image->projection());
++    projection->setDefaultBounds(new KisDefaultBounds());
++    projection->crop(image->bounds());
++    return projection;
++}
++
++KisPaintDeviceSP loadProjection(const QString &path)
++{
++    KisPaintDeviceSP projection;
++
++    QScopedPointer<KisDocument> document(KisPart::instance()->createTemporaryDocument());
++    document->setFileBatchMode(true);
++    if (document->openPath(path, KisDocument::DontAddToRecent) && document->image()) {
++        projection = copyProjection(document->image());
++    }
++    return projection;
++}
++
++QByteArray readFile(const QString &path)
++{
++    QFile file(path);
++    return file.open(QIODevice::ReadOnly) ? file.readAll() : QByteArray();
++}
++
++void showMessage(const QString &text)
++{
++    KisMainWindow *window = KisPart::instance()->currentMainwindow();
++    if (window && window->viewManager()) {
++        window->viewManager()->showFloatingMessage(text, QIcon());
++    }
++}
++
++KisDocument *documentOf(KisImageSP image)
++{
++    Q_FOREACH (const QPointer<KisDocument> &document, KisPart::instance()->documents()) {
++        if (document && image && document->image().data() == image.data()) {
++            return document;
++        }
++    }
++    return 0;
++}
++
++void showTab(KisDocument *document)
++{
++    Q_FOREACH (const QPointer<KisView> &view, KisPart::instance()->views()) {
++        if (view && view->document() == document && view->mainWindow()) {
++            view->mainWindow()->showDocument(document);
++            return;
++        }
++    }
++}
++
++/// a layer name that is a valid file name on every system
++QString fileNameFor(const QString &layerName)
++{
++    QString name = layerName;
++    name.replace(QRegularExpression(QStringLiteral("[\\x00-\\x1f<>:\"/\\\\|?*%#]")), QStringLiteral("_"));
++    name = name.trimmed().left(60);
++    // "." at either end: hidden files, or dropped by Windows
++    while (name.startsWith('.')) name.remove(0, 1);
++    while (name.endsWith('.') || name.endsWith(' ')) name.chop(1);
++
++    // the names of Windows' devices (CON.kra is the console)
++    static const QRegularExpression reserved(QStringLiteral("^(con|prn|aux|nul|com\\d|lpt\\d)(\\.|$)"),
++                                             QRegularExpression::CaseInsensitiveOption);
++    if (name.isEmpty() || reserved.match(name).hasMatch()) {
++        name.prepend(QStringLiteral("Smart Layer "));
++    }
++    return name.trimmed() + QStringLiteral(".kra");
++}
++
++}
++
++struct KisSmartContentsEditor::Session
++{
++    QTemporaryDir directory;
++    QString path;
++    QString layerName;
++    QUuid sourceId;
++    QPointer<KisDocument> parent;
++    QPointer<KisDocument> contents;
++    /// the file has been saved and the layers don't have it yet
++    bool isPending {false};
++};
++
++struct KisSmartContentsEditor::Private
++{
++    QList<QSharedPointer<Session>> sessions;
++};
++
++KisSmartContentsEditor::KisSmartContentsEditor()
++    : m_d(new Private)
++{
++}
++
++KisSmartContentsEditor::~KisSmartContentsEditor()
++{
++}
++
++KisSmartContentsEditor *KisSmartContentsEditor::instance()
++{
++    return s_instance;
++}
++
++KisSmartLayerSP KisSmartContentsEditor::createSmartLayer(KisImageSP image, const KisNodeList &nodes)
++{
++    KIS_SAFE_ASSERT_RECOVER_RETURN_VALUE(!nodes.isEmpty(), 0);
++
++    // The document is made like "Convert to File Layer" makes it
++    QScopedPointer<KisDocument> document(KisPart::instance()->createDocument());
++    document->setFileBatchMode(true);
++
++    KisImageSP contentsImage = new KisImage(document->createUndoStore(),
++                                            image->width(), image->height(),
++                                            image->colorSpace(),
++                                            nodes.last()->name());
++    contentsImage->setResolution(image->xRes(), image->yRes());
++    document->setCurrentImage(contentsImage);
++
++    QMap<KisLayer*, KisLayerSP> clones;
++    QRect bounds;
++
++    {
++        KisImageReadOnlyBarrierLock lock(image);
++
++        Q_FOREACH (KisNodeSP node, nodes) {
++            KisNodeSP clone = node->clone();
++            clone->setUuid(QUuid::createUuid());
++            contentsImage->addNode(clone);
++
++            KisLayer *layer = qobject_cast<KisLayer*>(node.data());
++            KisLayerSP clonedLayer = qobject_cast<KisLayer*>(clone.data());
++            if (layer && clonedLayer) {
++                clones.insert(layer, clonedLayer);
++            }
++
++            bounds |= KisLayerUtils::recursiveTightNodeVisibleBounds(node);
++        }
++
++        // Clone layers must not show a layer of the original image
++        KisNodeList cloneLayers;
++        KisLayerUtils::recursiveApplyNodes(contentsImage->root(), [&cloneLayers] (KisNodeSP node) {
++            if (node->inherits("KisCloneLayer")) cloneLayers << node;
++        });
++        Q_FOREACH (KisNodeSP node, cloneLayers) {
++            KisCloneLayer *cloneLayer = qobject_cast<KisCloneLayer*>(node.data());
++            KisLayerSP source = cloneLayer->copyFrom();
++
++            if (source && clones.contains(source.data())) {
++                cloneLayer->setCopyFrom(clones.value(source.data()));
++                continue;
++            }
++
++            KisNodeSP root = source;
++            while (root && root->parent()) root = root->parent();
++            if (root == contentsImage->root()) continue;
++
++            KisNodeSP paintLayer = cloneLayer->reincarnateAsPaintLayer();
++            contentsImage->addNode(paintLayer, node->parent(), node);
++            contentsImage->removeNode(node);
++        }
++    }
++
++    // Layers that were clipped to a layer that is not in the contents: the
++    // smart layer is clipped instead of them.
++    KisNodeSP lowestNode = nodes.first();
++    KisLayer *lowestLayer = qobject_cast<KisLayer*>(lowestNode.data());
++    const bool isClipped = lowestLayer && lowestLayer->alphaChannelDisabled();
++    for (KisNodeSP node = contentsImage->root()->firstChild(); node; node = node->nextSibling()) {
++        KisLayer *layer = qobject_cast<KisLayer*>(node.data());
++        if (!layer) continue;
++        if (!layer->alphaChannelDisabled()) break;
++        layer->disableAlphaChannel(false);
++    }
++
++    // The smart layer blends like the layer that it replaces
++    quint8 opacity = OPACITY_OPAQUE_U8;
++    QString compositeOp = COMPOSITE_OVER;
++    if (nodes.size() == 1) {
++        KisNodeSP node = contentsImage->root()->firstChild();
++        opacity = node->opacity();
++        node->setOpacity(OPACITY_OPAQUE_U8);
++        if (node->compositeOpId() != COMPOSITE_PASS_THROUGH) {
++            compositeOp = node->compositeOpId();
++            node->setCompositeOpId(COMPOSITE_OVER);
++        }
++    }
++
++    // The canvas of the contents is as big as what is on it, but not without
++    // limits: a stray dot may be very far away
++    bounds &= kisGrowRect(image->bounds(), qMax(image->width(), image->height()));
++    if (bounds.isEmpty()) {
++        bounds = image->bounds();
++    }
++    contentsImage->initialRefreshGraph();
++    // keeps the pixels outside
++    contentsImage->resizeImage(bounds);
++    contentsImage->waitForDone();
++
++    KisPaintDeviceSP projection = copyProjection(contentsImage);
++
++    // the same way as saving: the resources of the layers go into the file
++    QTemporaryDir directory;
++    const QString path = directory.filePath(QStringLiteral("contents.kra"));
++    QByteArray bytes;
++    {
++        QScopedPointer<KisDocument> savedDocument(document->lockAndCloneForSaving());
++        if (savedDocument && directory.isValid()) {
++            savedDocument->setFileBatchMode(true);
++            if (savedDocument->exportDocumentSync(path, KisDocument::nativeFormatMimeType())) {
++                bytes = readFile(path);
++            }
++        }
++    }
++
++    KisSmartLayerSP result;
++    if (!bytes.isEmpty()) {
++        result = new KisSmartLayer(image, nodes.last()->name(), opacity);
++        result->setCompositeOpId(compositeOp);
++        result->setX(bounds.x());
++        result->setY(bounds.y());
++        result->setContents(KisSmartContentsSP(new KisSmartContents(QUuid::createUuid(), bytes, projection)));
++        result->setColorLabelIndex(nodes.last()->colorLabelIndex());
++        if (isClipped) {
++            result->disableAlphaChannel(true);
++        }
++    }
++
++    document->closePath(false);
++    return result;
++}
++
++void KisSmartContentsEditor::editLater(KisSmartLayerSP layer)
++{
++    QMetaObject::invokeMethod(qApp, [this, layer] () { edit(layer); }, Qt::QueuedConnection);
++}
++
++void KisSmartContentsEditor::edit(KisSmartLayerSP layer)
++{
++    KisDocument *parent = documentOf(layer->image());
++    KisMainWindow *window = KisPart::instance()->currentMainwindow();
++    if (!parent || !window) return;
++
++    if (!layer->contents() || layer->contents()->document.isEmpty()) {
++        showMessage(i18n("The contents of this smart layer are missing."));
++        return;
++    }
++
++    removeFinishedSessions();
++    Q_FOREACH (const QSharedPointer<Session> &session, m_d->sessions) {
++        if (session->contents && session->parent == parent && session->sourceId == layer->sourceId()) {
++            showTab(session->contents);
++            return;
++        }
++    }
++
++    QSharedPointer<Session> session(new Session);
++    session->layerName = layer->name();
++    session->sourceId = layer->sourceId();
++    session->parent = parent;
++    session->path = session->directory.filePath(fileNameFor(layer->name()));
++
++    bool isWritten = false;
++    if (session->directory.isValid()) {
++        QFile file(session->path);
++        const QByteArray bytes = layer->contents()->document;
++        isWritten = file.open(QIODevice::WriteOnly) && file.write(bytes) == bytes.size() && file.flush();
++    }
++    if (!isWritten) {
++        QMessageBox::critical(window, i18nc("@title:window", "Nova Krita"),
++                              i18n("Could not write the contents of the smart layer to a temporary file."));
++        return;
++    }
++
++    KisDocument *contents = KisPart::instance()->createDocument();
++    if (!contents->openPath(session->path, KisDocument::DontAddToRecent)) {
++        delete contents;
++        return;
++    }
++
++    session->contents = contents;
++    m_d->sessions << session;
++
++    // Not a pointer to the document: it may be saved while it is being closed
++    const QWeakPointer<Session> weakSession = session;
++    connect(contents, &KisDocument::sigSavingFinished, this, [this, weakSession] (const QString &path) {
++        QSharedPointer<Session> session = weakSession.toStrongRef();
++        // "Save As" and "Export" write another file
++        if (!session || QFileInfo(path) != QFileInfo(session->path)) return;
++
++        session->isPending = true;
++        QTimer::singleShot(0, this, &KisSmartContentsEditor::slotUpdateSavedContents);
++    });
++
++    KisPart::instance()->addDocument(contents);
++    window->addViewAndNotifyLoadingCompleted(contents);
++}
++
++bool KisSmartContentsEditor::isContentsDocument(const KisDocument *document) const
++{
++    Q_FOREACH (const QSharedPointer<Session> &session, m_d->sessions) {
++        if (session->contents == document) return true;
++    }
++    return false;
++}
++
++void KisSmartContentsEditor::slotUpdateSavedContents()
++{
++    // a copy: loading a file runs an event loop, which can get here again
++    const QList<QSharedPointer<Session>> sessions = m_d->sessions;
++    Q_FOREACH (const QSharedPointer<Session> &session, sessions) {
++        if (session->isPending) {
++            session->isPending = false;
++            updateLayers(*session);
++        }
++    }
++    removeFinishedSessions();
++}
++
++void KisSmartContentsEditor::updateLayers(Session &session)
++{
++    const QString lostMessage =
++        i18n("The smart layer \"%1\" is no longer in its document, so the changes were not stored in it. "
++             "Use Save As to keep them in a file of their own.", session.layerName);
++
++    KisImageSP image = session.parent ? KisImageSP(session.parent->image()) : KisImageSP();
++    if (!image) {
++        QMessageBox::warning(qApp->activeWindow(), i18nc("@title:window", "Nova Krita"), lostMessage);
++        return;
++    }
++
++    const QByteArray bytes = readFile(session.path);
++    KisPaintDeviceSP projection;
++    if (session.contents && !session.contents->isModified() && session.contents->image()) {
++        projection = copyProjection(session.contents->image());
++    } else {
++        // the document is closed or has newer changes that are not saved
++        projection = loadProjection(session.path);
++    }
++
++    if (bytes.isEmpty() || !projection || !session.parent) {
++        QMessageBox::critical(qApp->activeWindow(), i18nc("@title:window", "Nova Krita"),
++                              i18n("Could not update the smart layer \"%1\": its saved contents could not be read.",
++                                   session.layerName));
++        return;
++    }
++
++    QList<KisSmartLayerSP> layers;
++    const QUuid sourceId = session.sourceId;
++    KisLayerUtils::recursiveApplyNodes(image->root(), [&layers, sourceId] (KisNodeSP node) {
++        KisSmartLayer *layer = qobject_cast<KisSmartLayer*>(node.data());
++        if (layer && layer->sourceId() == sourceId) layers << layer;
++    });
++
++    if (layers.isEmpty()) {
++        QMessageBox::warning(qApp->activeWindow(), i18nc("@title:window", "Nova Krita"), lostMessage);
++        return;
++    }
++
++    KisSmartContentsSP contents(new KisSmartContents(QUuid::createUuid(), bytes, projection));
++    KisProcessingApplicator::runSingleCommandStroke(image,
++                                                    new KisSmartLayerContentsCommand(layers, contents),
++                                                    KisStrokeJobData::BARRIER,
++                                                    KisStrokeJobData::EXCLUSIVE);
++
++    showMessage(i18n("Smart layer \"%1\" updated", session.layerName));
++}
++
++bool KisSmartContentsEditor::prepareToClose(KisDocument *document)
++{
++    const QList<QSharedPointer<Session>> sessions = m_d->sessions;
++    Q_FOREACH (const QSharedPointer<Session> &session, sessions) {
++        if (session->parent != document) continue;
++
++        if (session->contents) {
++            session->contents->waitForSavingToComplete();
++        }
++
++        if (session->isPending) {
++            session->isPending = false;
++            updateLayers(*session);
++            if (document->image()) {
++                document->image()->waitForDone();
++            }
++            // the undo command may still be on its way to the document
++            document->setModified(true);
++        }
++
++        if (session->contents && session->contents->isModified()) {
++            showTab(session->contents);
++
++            QMessageBox box(QMessageBox::Warning, i18nc("@title:window", "Nova Krita"),
++                            i18n("The contents of the smart layer \"%1\" have changes that are not saved. "
++                                 "They will be lost if you close the document that holds the layer.",
++                                 session->layerName),
++                            QMessageBox::Discard | QMessageBox::Cancel, qApp->activeWindow());
++            box.setDefaultButton(QMessageBox::Cancel);
++            if (box.exec() != QMessageBox::Discard) {
++                return false;
++            }
++
++            if (session->contents) {
++                session->contents->removeAutoSaveFiles(session->contents->localFilePath(), session->contents->isRecovered());
++                session->contents->setModified(false);
++            }
++        }
++    }
++    return true;
++}
++
++void KisSmartContentsEditor::documentClosing(KisDocument *document)
++{
++    Q_FOREACH (const QSharedPointer<Session> &session, m_d->sessions) {
++        if (session->parent != document || !session->contents) continue;
++
++        // not now: the window may be going through its tabs to close them
++        const QPointer<KisDocument> contents = session->contents;
++        QTimer::singleShot(0, this, [contents] () {
++            Q_FOREACH (const QPointer<KisView> &view, KisPart::instance()->views()) {
++                if (contents && view && view->document() == contents) {
++                    view->closeView();
++                }
++            }
++        });
++    }
++}
++
++void KisSmartContentsEditor::removeFinishedSessions()
++{
++    for (auto it = m_d->sessions.begin(); it != m_d->sessions.end();) {
++        if (!(*it)->contents && !(*it)->isPending) {
++            it = m_d->sessions.erase(it);
++        } else {
++            ++it;
++        }
++    }
++}
+diff --git a/libs/ui/KisSmartContentsEditor.h b/libs/ui/KisSmartContentsEditor.h
+new file mode 100644
+--- /dev/null
++++ b/libs/ui/KisSmartContentsEditor.h
+@@ -0,0 +1,69 @@
++/*
++ *  SPDX-FileCopyrightText: 2026 Krita Nova
++ *
++ *  SPDX-License-Identifier: GPL-2.0-or-later
++ */
++#ifndef KISSMARTCONTENTSEDITOR_H
++#define KISSMARTCONTENTSEDITOR_H
++
++#include "kritaui_export.h"
++
++#include <QObject>
++#include <QScopedPointer>
++
++#include "KisSmartLayer.h"
++
++class KisDocument;
++
++/**
++ * Krita Nova (patch 157): makes smart layers and edits their contents.
++ *
++ * To edit them, the contents are written to a temporary .kra file, which opens
++ * in a tab of its own. Every save of that file goes into the smart layer, as
++ * one undo step of the document that holds the layer.
++ */
++class KRITAUI_EXPORT KisSmartContentsEditor : public QObject
++{
++    Q_OBJECT
++public:
++    KisSmartContentsEditor();
++    ~KisSmartContentsEditor() override;
++
++    static KisSmartContentsEditor *instance();
++
++    /**
++     * Makes a smart layer of \p nodes, which belong to \p image and are sorted
++     * from bottom to top. Changes nothing in the image. Returns null on failure.
++     */
++    static KisSmartLayerSP createSmartLayer(KisImageSP image, const KisNodeList &nodes);
++
++    /// opens the contents of the layer, or goes to their tab if they are open
++    void edit(KisSmartLayerSP layer);
++    /// can be called from any thread and while the layer is being used
++    void editLater(KisSmartLayerSP layer);
++
++    /// \p document is a tab with the contents of a smart layer
++    bool isContentsDocument(const KisDocument *document) const;
++
++    /**
++     * Call it before \p document closes: takes over what was saved in the tabs
++     * with its contents. False if the document must stay open, because the
++     * user wants to save such a tab first.
++     */
++    bool prepareToClose(KisDocument *document);
++    /// \p document closes: its tabs with contents have nothing to save to any more
++    void documentClosing(KisDocument *document);
++
++private Q_SLOTS:
++    void slotUpdateSavedContents();
++
++private:
++    struct Session;
++    struct Private;
++    const QScopedPointer<Private> m_d;
++
++    void updateLayers(Session &session);
++    void removeFinishedSessions();
++};
++
++#endif // KISSMARTCONTENTSEDITOR_H
+diff --git a/libs/ui/KisSmartLayer.cpp b/libs/ui/KisSmartLayer.cpp
+new file mode 100644
+--- /dev/null
++++ b/libs/ui/KisSmartLayer.cpp
+@@ -0,0 +1,315 @@
++/*
++ *  SPDX-FileCopyrightText: 2026 Krita Nova
++ *
++ *  SPDX-License-Identifier: GPL-2.0-or-later
++ */
++#include "KisSmartLayer.h"
++
++#include <QtMath>
++
++#include <kis_algebra_2d.h>
++#include <kis_default_bounds.h>
++#include <kis_filter_strategy.h>
++#include <kis_icon_utils.h>
++#include <kis_image.h>
++#include <kis_layer_properties_icons.h>
++#include <kis_node_visitor.h>
++#include <kis_paint_device.h>
++#include <kis_painter.h>
++#include <kis_processing_visitor.h>
++#include <kis_transform_worker.h>
++#include <commands_new/kis_node_move_command2.h>
++
++#include "KisSmartContentsEditor.h"
++
++KisSmartContents::KisSmartContents()
++    : versionId(QUuid::createUuid())
++{
++}
++
++KisSmartContents::KisSmartContents(const QUuid &_versionId, const QByteArray &_document, KisPaintDeviceSP _projection)
++    : versionId(_versionId)
++    , document(_document)
++    , projection(_projection)
++{
++}
++
++/***************************************************************/
++/*                 KisSmartLayerTransformCommand               */
++/***************************************************************/
++
++class KisSmartLayerTransformCommand : public KUndo2Command
++{
++public:
++    KisSmartLayerTransformCommand(KisSmartLayerSP layer, const QTransform &newTransform, const QPoint &newPosition)
++        : KUndo2Command(kundo2_i18n("Transform Smart Layer"))
++        , m_layer(layer)
++        , m_oldTransform(layer->contentsTransform())
++        , m_newTransform(newTransform)
++        , m_oldPosition(layer->x(), layer->y())
++        , m_newPosition(newPosition)
++    {
++    }
++
++    void redo() override {
++        m_layer->setContentsTransform(m_newTransform, m_newPosition);
++    }
++
++    void undo() override {
++        m_layer->setContentsTransform(m_oldTransform, m_oldPosition);
++    }
++
++private:
++    KisSmartLayerSP m_layer;
++    QTransform m_oldTransform;
++    QTransform m_newTransform;
++    QPoint m_oldPosition;
++    QPoint m_newPosition;
++};
++
++/***************************************************************/
++/*                 KisSmartLayer                               */
++/***************************************************************/
++
++KisSmartLayer::KisSmartLayer(KisImageWSP image, const QString &name, quint8 opacity, const KoColorSpace *colorSpace)
++    : KisExternalLayer(image, name, opacity)
++    , m_sourceId(QUuid::createUuid())
++    , m_paintDevice(new KisPaintDevice(colorSpace ? colorSpace : image->colorSpace()))
++{
++    m_paintDevice->setDefaultBounds(new KisDefaultBounds(image));
++}
++
++KisSmartLayer::KisSmartLayer(const KisSmartLayer &rhs)
++    : KisExternalLayer(rhs)
++    , m_sourceId(rhs.m_sourceId)
++    , m_loadedVersionId(rhs.m_loadedVersionId)
++    , m_contents(rhs.m_contents)
++    , m_transform(rhs.m_transform)
++    , m_paintDevice(new KisPaintDevice(*rhs.m_paintDevice))
++{
++}
++
++KisSmartLayer::~KisSmartLayer()
++{
++}
++
++QUuid KisSmartLayer::sourceId() const
++{
++    return m_sourceId;
++}
++
++void KisSmartLayer::setSourceId(const QUuid &id)
++{
++    m_sourceId = id;
++}
++
++KisSmartContentsSP KisSmartLayer::contents() const
++{
++    return m_contents;
++}
++
++QTransform KisSmartLayer::contentsTransform() const
++{
++    return m_transform;
++}
++
++void KisSmartLayer::setContents(KisSmartContentsSP contents)
++{
++    m_contents = contents;
++    render(QPoint(x(), y()));
++}
++
++void KisSmartLayer::setLoadedContents(KisSmartContentsSP contents)
++{
++    m_contents = contents;
++}
++
++void KisSmartLayer::setLoadedContentsTransform(const QTransform &transform)
++{
++    m_transform = transform;
++}
++
++QUuid KisSmartLayer::loadedVersionId() const
++{
++    return m_loadedVersionId;
++}
++
++void KisSmartLayer::setLoadedVersionId(const QUuid &id)
++{
++    m_loadedVersionId = id;
++}
++
++KisPaintDeviceSP KisSmartLayer::pixels() const
++{
++    return m_paintDevice;
++}
++
++void KisSmartLayer::setContentsTransform(const QTransform &transform, const QPoint &position)
++{
++    m_transform = transform;
++    render(position);
++}
++
++void KisSmartLayer::render(const QPoint &position)
++{
++    // keep what the file had when the contents could not be loaded
++    if (!m_contents || !m_contents->projection) return;
++
++    const QRect oldExtent = m_paintDevice->extent();
++
++    KisPaintDeviceSP source = m_contents->projection;
++
++    if (!m_transform.isIdentity()) {
++        source = new KisPaintDevice(*source);
++
++        const KisAlgebra2D::DecomposedMatrix m(m_transform);
++        // smooths more the smaller the result is, so tiny copies stay clean
++        KisTransformWorker worker(source,
++                                  m.scaleX, m.scaleY,
++                                  m.shearXY, 0.0,
++                                  qDegreesToRadians(m.angle),
++                                  m.dx, m.dy,
++                                  0,
++                                  KisFilterStrategyRegistry::instance()->value("Bicubic"));
++        worker.run();
++    }
++
++    if (source->x() || source->y()) {
++        // The offset of the device is the position of the layer only. The
++        // transformation may have moved the device instead of its pixels.
++        KisPaintDeviceSP moved = new KisPaintDevice(source->colorSpace());
++        const QRect rect = source->extent();
++        KisPainter::copyAreaOptimized(rect.topLeft(), source, moved, rect);
++        source = moved;
++    }
++
++    m_paintDevice->makeCloneFrom(source, source->extent());
++    m_paintDevice->setDefaultBounds(new KisDefaultBounds(image()));
++    m_paintDevice->setX(position.x());
++    m_paintDevice->setY(position.y());
++
++    setDirty(oldExtent | m_paintDevice->extent());
++}
++
++QIcon KisSmartLayer::icon() const
++{
++    return KisIconUtils::loadIcon("smartLayer");
++}
++
++KisPaintDeviceSP KisSmartLayer::original() const
++{
++    return m_paintDevice;
++}
++
++KisPaintDeviceSP KisSmartLayer::paintDevice() const
++{
++    return 0;
++}
++
++void KisSmartLayer::setSectionModelProperties(const KisBaseNode::PropertyList &properties)
++{
++    KisLayer::setSectionModelProperties(properties);
++
++    Q_FOREACH (const KisBaseNode::Property &property, properties) {
++        if (property.id == KisLayerPropertiesIcons::openFileLayerFile.id() && !property.state.toBool()) {
++            KisSmartContentsEditor::instance()->editLater(this);
++        }
++    }
++}
++
++KisBaseNode::PropertyList KisSmartLayer::sectionModelProperties() const
++{
++    KisBaseNode::PropertyList l = KisLayer::sectionModelProperties();
++    l << KisLayerPropertiesIcons::getProperty(KisLayerPropertiesIcons::openFileLayerFile, true);
++
++    if (!m_contents) {
++        l << KisLayerPropertiesIcons::getErrorProperty(i18n("The contents of this smart layer are missing: only its pixels are left"));
++    }
++
++    KisImageSP image = this->image();
++    if (image && *image->colorSpace() != *m_paintDevice->colorSpace()) {
++        l << KisLayerPropertiesIcons::getColorSpaceMismatchProperty(m_paintDevice->colorSpace());
++    }
++
++    return l;
++}
++
++KisNodeSP KisSmartLayer::clone() const
++{
++    return KisNodeSP(new KisSmartLayer(*this));
++}
++
++bool KisSmartLayer::allowAsChild(KisNodeSP node) const
++{
++    return node->inherits("KisMask");
++}
++
++bool KisSmartLayer::accept(KisNodeVisitor &visitor)
++{
++    return visitor.visit(this);
++}
++
++void KisSmartLayer::accept(KisProcessingVisitor &visitor, KisUndoAdapter *undoAdapter)
++{
++    visitor.visit(this, undoAdapter);
++}
++
++KUndo2Command *KisSmartLayer::crop(const QRect &rect)
++{
++    const QPoint oldPos(x(), y());
++    return new KisNodeMoveCommand2(this, oldPos, oldPos - rect.topLeft());
++}
++
++KUndo2Command *KisSmartLayer::transform(const QTransform &transform)
++{
++    if (!m_contents || !m_contents->projection) {
++        warnKrita << "WARNING: cannot transform a smart layer without contents" << name();
++        return 0;
++    }
++
++    // whole pixels go to the position of the layer, the rest is rendered
++    const QTransform full = m_transform * QTransform::fromTranslate(x(), y()) * transform;
++    const QPointF origin = full.map(QPointF(0, 0));
++    const QPoint position(qFloor(origin.x() + 1e-6), qFloor(origin.y() + 1e-6));
++
++    QTransform rest = full * QTransform::fromTranslate(-position.x(), -position.y());
++    if (KisAlgebra2D::fuzzyMatrixCompare(rest, QTransform(), 1e-6)) {
++        rest = QTransform();
++    }
++
++    return new KisSmartLayerTransformCommand(this, rest, position);
++}
++
++void KisSmartLayer::setImage(KisImageWSP image)
++{
++    m_paintDevice->setDefaultBounds(new KisDefaultBounds(image));
++    KisExternalLayer::setImage(image);
++}
++
++/***************************************************************/
++/*                 KisSmartLayerContentsCommand                */
++/***************************************************************/
++
++KisSmartLayerContentsCommand::KisSmartLayerContentsCommand(const QList<KisSmartLayerSP> &layers, KisSmartContentsSP contents)
++    : KUndo2Command(kundo2_i18n("Edit Smart Layer Contents"))
++    , m_layers(layers)
++    , m_newContents(contents)
++{
++    Q_FOREACH (KisSmartLayerSP layer, layers) {
++        m_oldContents << layer->contents();
++    }
++}
++
++void KisSmartLayerContentsCommand::redo()
++{
++    Q_FOREACH (KisSmartLayerSP layer, m_layers) {
++        layer->setContents(m_newContents);
++    }
++}
++
++void KisSmartLayerContentsCommand::undo()
++{
++    for (int i = 0; i < m_layers.size(); i++) {
++        m_layers[i]->setContents(m_oldContents[i]);
++    }
++}
+diff --git a/libs/ui/KisSmartLayer.h b/libs/ui/KisSmartLayer.h
+new file mode 100644
+--- /dev/null
++++ b/libs/ui/KisSmartLayer.h
+@@ -0,0 +1,127 @@
++/*
++ *  SPDX-FileCopyrightText: 2026 Krita Nova
++ *
++ *  SPDX-License-Identifier: GPL-2.0-or-later
++ */
++#ifndef KISSMARTLAYER_H
++#define KISSMARTLAYER_H
++
++#include "kritaui_export.h"
++
++#include <QByteArray>
++#include <QSharedPointer>
++#include <QTransform>
++#include <QUuid>
++
++#include <kundo2command.h>
++
++#include "kis_external_layer_iface.h"
++
++/**
++ * Krita Nova (patch 157): one version of what is inside a smart layer.
++ *
++ * It never changes once it is in use: editing makes a new version. So layers,
++ * their copies in the undo history and the copy of the image that is being
++ * saved in the background can all share it.
++ */
++struct KRITAUI_EXPORT KisSmartContents
++{
++    /// a new version of the contents
++    KisSmartContents();
++    KisSmartContents(const QUuid &versionId, const QByteArray &document, KisPaintDeviceSP projection);
++
++    /// identifies these very contents, also in a .kra file
++    QUuid versionId;
++    /// a whole .kra file
++    QByteArray document;
++    /// what the document looks like, its top left corner at (0, 0)
++    KisPaintDeviceSP projection;
++};
++
++typedef QSharedPointer<KisSmartContents> KisSmartContentsSP;
++
++/**
++ * Krita Nova (patch 157): a layer that holds a whole document, like the smart
++ * objects of Photoshop. The document is stored in the .kra file. The pixels of
++ * the layer are always made from the document, so scaling the image again and
++ * again does not wear them out.
++ */
++class KRITAUI_EXPORT KisSmartLayer : public KisExternalLayer
++{
++    Q_OBJECT
++public:
++    KisSmartLayer(KisImageWSP image, const QString &name, quint8 opacity, const KoColorSpace *colorSpace = 0);
++    KisSmartLayer(const KisSmartLayer &rhs);
++    ~KisSmartLayer() override;
++
++    /// the same for all the layers whose contents are edited together
++    QUuid sourceId() const;
++    void setSourceId(const QUuid &id);
++
++    /// may be null: the contents were missing in the file
++    KisSmartContentsSP contents() const;
++    /// from the pixels of the contents to the pixels of the layer, without x() and y()
++    QTransform contentsTransform() const;
++
++    /// renders the layer; the position of the layer stays
++    void setContents(KisSmartContentsSP contents);
++
++    /// for loading: the pixels of the layer have been loaded already
++    void setLoadedContents(KisSmartContentsSP contents);
++    void setLoadedContentsTransform(const QTransform &transform);
++    QUuid loadedVersionId() const;
++    void setLoadedVersionId(const QUuid &id);
++
++    /// the pixels, paintDevice() is null because nobody may paint on them
++    KisPaintDeviceSP pixels() const;
++
++    QIcon icon() const override;
++    KisPaintDeviceSP original() const override;
++    KisPaintDeviceSP paintDevice() const override;
++
++    void setSectionModelProperties(const KisBaseNode::PropertyList &properties) override;
++    KisBaseNode::PropertyList sectionModelProperties() const override;
++
++    KisNodeSP clone() const override;
++    bool allowAsChild(KisNodeSP node) const override;
++    bool accept(KisNodeVisitor &visitor) override;
++    void accept(KisProcessingVisitor &visitor, KisUndoAdapter *undoAdapter) override;
++
++    KUndo2Command *crop(const QRect &rect) override;
++    KUndo2Command *transform(const QTransform &transform) override;
++
++    bool isPixelBased() const override { return true; }
++
++    void setImage(KisImageWSP image) override;
++
++private:
++    friend class KisSmartLayerTransformCommand;
++    void setContentsTransform(const QTransform &transform, const QPoint &position);
++    void render(const QPoint &position);
++
++private:
++    QUuid m_sourceId;
++    QUuid m_loadedVersionId;
++    KisSmartContentsSP m_contents;
++    QTransform m_transform;
++    KisPaintDeviceSP m_paintDevice;
++};
++
++typedef KisSharedPtr<KisSmartLayer> KisSmartLayerSP;
++
++/// gives layers new contents
++class KRITAUI_EXPORT KisSmartLayerContentsCommand : public KUndo2Command
++{
++public:
++    KisSmartLayerContentsCommand(const QList<KisSmartLayerSP> &layers, KisSmartContentsSP contents);
++
++    void redo() override;
++    void undo() override;
++
++private:
++    QList<KisSmartLayerSP> m_layers;
++    QList<KisSmartContentsSP> m_oldContents;
++    KisSmartContentsSP m_newContents;
++};
++
++#endif // KISSMARTLAYER_H
+diff --git a/libs/ui/KisView.cpp b/libs/ui/KisView.cpp
+--- a/libs/ui/KisView.cpp
++++ b/libs/ui/KisView.cpp
+@@ -6,6 +6,7 @@
+  */
+ 
+ #include "KisView.h"
++#include "KisSmartContentsEditor.h"
+ 
+ #include "KisView_p.h"
+ 
+@@ -1165,6 +1166,11 @@
+ 
+     document()->waitForSavingToComplete();
+ 
++    // Krita Nova (patch 157): open tabs with the contents of its smart layers
++    if (!KisSmartContentsEditor::instance()->prepareToClose(document())) {
++        return false;
++    }
++
+     if (document()->isModified()) {
+         QString name;
+         name = QFileInfo(document()->path()).fileName();
+@@ -1199,6 +1205,8 @@
+     }
+ 
+ 
++    KisSmartContentsEditor::instance()->documentClosing(document());
++
+     Q_EMIT sigDocumentAboutToClose((KoCanvasBase*)&d->canvas);
+ 
+     return true;
+diff --git a/libs/ui/kis_layer_manager.cc b/libs/ui/kis_layer_manager.cc
+--- a/libs/ui/kis_layer_manager.cc
++++ b/libs/ui/kis_layer_manager.cc
+@@ -40,6 +40,8 @@
+ #include <kis_filter_strategy.h>
+ #include <generator/kis_generator_layer.h>
+ #include <kis_file_layer.h>
++#include "KisSmartLayer.h"
++#include "KisSmartContentsEditor.h"
+ #include <kis_adjustment_layer.h>
+ #include <kis_mask.h>
+ #include <kis_clone_layer.h>
+@@ -59,6 +61,7 @@
+ 
+ #include "kis_config.h"
+ #include "kis_cursor.h"
++#include <KisCursorOverrideLock.h>
+ #include "dialogs/kis_dlg_adjustment_layer.h"
+ #include "dialogs/kis_dlg_layer_properties.h"
+ #include "dialogs/kis_dlg_generator_layer.h"
+@@ -626,6 +629,44 @@
+     doc->closePath(false);
+ }
+ 
++void KisLayerManager::convertToSmartLayer(const KisNodeList &selectedNodes)
++{
++    KisImageSP image = m_view->image();
++    if (!image || selectedNodes.isEmpty()) return;
++
++    // whole layers from bottom to top; a mask alone cannot be converted
++    const KisNodeList nodes = KisLayerUtils::sortAndFilterMergeableInternalNodes(selectedNodes);
++    if (nodes.isEmpty()) {
++        m_view->showFloatingMessage(i18n("Select a layer or a group to make a smart layer of it"), QIcon());
++        return;
++    }
++
++    KisSmartLayerSP smartLayer;
++    {
++        KisCursorOverrideLock cursorLock(KisCursor::waitCursor());
++        smartLayer = KisSmartContentsEditor::createSmartLayer(image, nodes);
++    }
++
++    if (!smartLayer) {
++        QMessageBox::critical(m_view->mainWindowAsQWidget(), i18nc("@title:window", "Nova Krita"),
++                              i18n("Could not make a smart layer of the selected layers."));
++        return;
++    }
++
++    KisNodeSP top = nodes.last();
++    // the layers can have changed only if something went wrong: don't touch the image then
++    if (m_view->image().data() != image.data() || !top->parent()) return;
++
++    m_commandsAdapter->beginMacro(kundo2_i18n("Convert to Smart Layer"));
++    m_commandsAdapter->addNode(smartLayer, top->parent(), top);
++    Q_FOREACH (KisNodeSP node, nodes) {
++        m_commandsAdapter->removeNode(node);
++    }
++    m_commandsAdapter->endMacro();
++
++    m_view->nodeManager()->slotNonUiActivatedNode(smartLayer);
++}
++
+ void KisLayerManager::adjustLayerPosition(KisNodeSP node, KisNodeSP activeNode, KisNodeSP &parent, KisNodeSP &above)
+ {
+     Q_ASSERT(activeNode);
+diff --git a/libs/ui/kis_layer_manager.h b/libs/ui/kis_layer_manager.h
+--- a/libs/ui/kis_layer_manager.h
++++ b/libs/ui/kis_layer_manager.h
+@@ -81,6 +81,9 @@
+ 
+     void convertLayerToFileLayer(KisNodeSP source);
+ 
++    /// Krita Nova (patch 157)
++    void convertToSmartLayer(const KisNodeList &nodes);
++
+     KisLayerSP addPaintLayer(KisNodeSP activeNode);
+     KisNodeSP addGroupLayer(KisNodeSP activeNode);
+ 
+diff --git a/libs/ui/kis_node_manager.cpp b/libs/ui/kis_node_manager.cpp
+--- a/libs/ui/kis_node_manager.cpp
++++ b/libs/ui/kis_node_manager.cpp
+@@ -67,6 +67,8 @@
+ #include "kis_layer_utils.h"
+ #include "krita_utils.h"
+ #include "kis_shape_layer.h"
++#include "KisSmartLayer.h"
++#include "KisSmartContentsEditor.h"
+ #include "kis_keyframe_channel.h"
+ #include "kis_raster_keyframe_channel.h"
+ #include "kis_paint_device_frames_interface.h"
+@@ -410,6 +412,12 @@
+     connect(&m_d->nodeConversionSignalMapper, SIGNAL(mapped(QString)),
+             this, SLOT(convertNode(QString)));
+ 
++    // Krita Nova (patch 157)
++    action = actionManager->createAction("convert_to_smart_layer");
++    connect(action, SIGNAL(triggered()), this, SLOT(convertToSmartLayer()));
++    action = actionManager->createAction("edit_smart_layer_contents");
++    connect(action, SIGNAL(triggered()), this, SLOT(editSmartLayerContents()));
++
+     // Isolation Modes...
+     // Post Qt5.14 this can be replaced with QActionGroup + ExclusionPolicy::ExclusiveOptional.
+     action = actionManager->createAction("isolate_active_layer");
+@@ -709,6 +717,26 @@
+     return dynamic_cast<KisLayer*>(node.data());
+ }
+ 
++void KisNodeManager::convertToSmartLayer()
++{
++    if (!m_d->view->blockUntilOperationsFinished(m_d->view->image())) return;
++
++    const KisNodeList nodes = selectedNodes();
++    if (nodes.isEmpty() || !canModifyLayers(nodes)) return;
++
++    m_d->layerManager.convertToSmartLayer(nodes);
++}
++
++void KisNodeManager::editSmartLayerContents()
++{
++    KisSmartLayer *layer = qobject_cast<KisSmartLayer*>(activeNode().data());
++    if (!layer) {
++        m_d->view->showFloatingMessage(i18n("Select a smart layer to edit its contents"), QIcon());
++        return;
++    }
++    KisSmartContentsEditor::instance()->editLater(layer);
++}
++
+ void KisNodeManager::convertNode(const QString &nodeType)
+ {
+     if (!m_d->view->blockUntilOperationsFinished(m_d->view->image())) {
+diff --git a/libs/ui/kis_node_manager.h b/libs/ui/kis_node_manager.h
+--- a/libs/ui/kis_node_manager.h
++++ b/libs/ui/kis_node_manager.h
+@@ -187,6 +187,10 @@
+     void moveNodeAt(KisNodeSP node, KisNodeSP parent, int index);
+     KisNodeSP createNode(const QString& nodeType, bool quiet = false, KisPaintDeviceSP copyFrom = 0);
+     void convertNode(const QString &nodeType);
++
++    /// Krita Nova (patch 157)
++    void convertToSmartLayer();
++    void editSmartLayerContents();
+     void createReferenceImage(bool fromLayer);
+     void createReferenceImageFromLayer();
+     void createReferenceImageFromVisible();
+diff --git a/plugins/dockers/layerdocker/LayerBox.cpp b/plugins/dockers/layerdocker/LayerBox.cpp
+--- a/plugins/dockers/layerdocker/LayerBox.cpp
++++ b/plugins/dockers/layerdocker/LayerBox.cpp
+@@ -1291,6 +1291,12 @@
+ 
+         menu.addSeparator();
+ 
++        // Krita Nova (patch 157): smart layers
++        if (singleNode && activeNode->inherits("KisSmartLayer")) {
++            addActionToMenu(&menu, "edit_smart_layer_contents");
++            menu.addSeparator();
++        }
++
+         addActionToMenu(&menu, "cut_layer_clipboard");
+         addActionToMenu(&menu, "copy_layer_clipboard");
+         addActionToMenu(&menu, "paste_layer_from_clipboard");
+@@ -1338,6 +1344,7 @@
+             addActionToMenu(convertToMenu, "convert_to_filter_mask");
+             addActionToMenu(convertToMenu, "convert_to_selection_mask");
+             addActionToMenu(convertToMenu, "convert_to_file_layer");
++            addActionToMenu(convertToMenu, "convert_to_smart_layer");
+             addActionToMenu(convertToMenu, "convert_group_to_animated");
+             addActionToMenu(convertToMenu, "layercolorspaceconversion");
+ 
+@@ -1348,6 +1355,9 @@
+         } else {
+             QMenu *addLayerMenu = menu.addMenu(i18n("&Add"));
+             addActionToMenu(addLayerMenu, "add_new_clone_layer");
++            // Krita Nova (patch 157): one smart layer of all of them
++            QMenu *convertToMenu = menu.addMenu(i18n("&Convert"));
++            addActionToMenu(convertToMenu, "convert_to_smart_layer");
+         }
+ 
+         menu.addSeparator();
+diff --git a/plugins/dockers/layerdocker/NodeDelegate.cpp b/plugins/dockers/layerdocker/NodeDelegate.cpp
+--- a/plugins/dockers/layerdocker/NodeDelegate.cpp
++++ b/plugins/dockers/layerdocker/NodeDelegate.cpp
+@@ -71,6 +71,8 @@
+     OptionalProperty findProperty(KisBaseNode::PropertyList &props, const OptionalProperty &refProp) const;
+     OptionalProperty findVisibilityProperty(KisBaseNode::PropertyList &props) const;
+ 
++    /// opens the contents of a smart layer or file layer; false for other layers
++    bool openContents(const QModelIndex &index);
+     void toggleProperty(KisBaseNode::PropertyList &props, const OptionalProperty clickedProperty, const Qt::KeyboardModifiers modifier, const QModelIndex &index);
+     void togglePropertyRecursive(const QModelIndex &root, const OptionalProperty &clickedProperty, const QList<QModelIndex> &items, StasisOperation record, bool mode);
+ 
+@@ -603,6 +605,18 @@
+     return 0;
+ }
+ 
++bool NodeDelegate::Private::openContents(const QModelIndex &index)
++{
++    KisBaseNode::PropertyList props = index.data(KisNodeModel::PropertiesRole).value<KisBaseNode::PropertyList>();
++    for (auto it = props.begin(); it != props.end(); ++it) {
++        if (it->id == KisLayerPropertiesIcons::openFileLayerFile.id()) {
++            toggleProperty(props, &(*it), Qt::NoModifier, index);
++            return true;
++        }
++    }
++    return false;
++}
++
+ void NodeDelegate::Private::toggleProperty(KisBaseNode::PropertyList &props, const OptionalProperty clickedProperty, const Qt::KeyboardModifiers modifier, const QModelIndex &index)
+ {
+     QModelIndex root(view->rootIndex());
+@@ -1248,6 +1262,12 @@
+                 }
+                 return true;
+ 
++            } else if (thumbnailClicked && event->type() == QEvent::MouseButtonDblClick
++                       && mouseEvent->modifiers() == Qt::NoModifier
++                       && d->openContents(index)) {
++                // Krita Nova (patch 157): the contents of a smart layer or file layer
++                return true;
++
+             } else if (thumbnailClicked) {
+                 bool hasCorrectModifier = false;
+                 SelectionAction action = SELECTION_REPLACE;
+diff --git a/plugins/impex/libkra/kis_kra_load_visitor.cpp b/plugins/impex/libkra/kis_kra_load_visitor.cpp
+--- a/plugins/impex/libkra/kis_kra_load_visitor.cpp
++++ b/plugins/impex/libkra/kis_kra_load_visitor.cpp
+@@ -163,6 +163,8 @@
+                 }
+             }
+         }
++    } else if (KisSmartLayer *smartLayer = dynamic_cast<KisSmartLayer*>(layer)) {
++        result = loadSmartLayer(smartLayer);
+     } else if (KisShapeLayer *shapeLayer = dynamic_cast<KisShapeLayer*>(layer)) {
+         loadNodeKeyframes(shapeLayer);
+ 
+@@ -184,6 +186,57 @@
+     return result;
+ }
+ 
++bool KisKraLoadVisitor::loadSmartLayer(KisSmartLayer *layer)
++{
++    loadNodeKeyframes(layer);
++
++    // like a paint layer
++    if (!loadPaintDevice(layer->pixels(), getLocation(layer)) ||
++        !loadProfile(layer->pixels(), getLocation(layer, DOT_ICC)) ||
++        !loadMetaData(layer)) {
++
++        return false;
++    }
++
++    const QUuid versionId = layer->loadedVersionId();
++    const QString location = (m_external ? QString() : m_uri) + m_name + SMART_PATH
++        + versionId.toString(QUuid::WithoutBraces);
++
++    KisSmartContentsSP contents = m_smartContents.value(versionId);
++    if (!contents) {
++        QByteArray document;
++        if (m_store->hasFile(location + DOT_SMART_CONTENTS) && m_store->open(location + DOT_SMART_CONTENTS)) {
++            document = m_store->read(m_store->size());
++            m_store->close();
++        }
++
++        if (document.isEmpty()) {
++            m_warningMessages << i18n("The contents of the smart layer %1 are missing. Only its pixels are left.", layer->name());
++            return true;
++        }
++
++        contents.reset(new KisSmartContents(versionId, document, 0));
++        m_smartContents.insert(versionId, contents);
++    }
++
++    if (!contents->projection) {
++        if (layer->contentsTransform().isIdentity()) {
++            contents->projection = new KisPaintDevice(*layer->pixels());
++            contents->projection->setDefaultBounds(new KisDefaultBounds());
++            contents->projection->setX(0);
++            contents->projection->setY(0);
++        } else if (m_store->hasFile(location + DOT_SMART_PIXELS)) {
++            KisPaintDeviceSP projection = new KisPaintDevice(layer->pixels()->colorSpace());
++            if (loadPaintDevice(projection, location + DOT_SMART_PIXELS)) {
++                contents->projection = projection;
++            }
++        }
++    }
++
++    layer->setLoadedContents(contents);
++    return true;
++}
++
+ bool KisKraLoadVisitor::visit(KisPaintLayer *layer)
+ {
+     loadNodeKeyframes(layer);
+diff --git a/plugins/impex/libkra/kis_kra_load_visitor.h b/plugins/impex/libkra/kis_kra_load_visitor.h
+--- a/plugins/impex/libkra/kis_kra_load_visitor.h
++++ b/plugins/impex/libkra/kis_kra_load_visitor.h
+@@ -8,6 +8,7 @@
+ #ifndef KIS_KRA_LOAD_VISITOR_H_
+ #define KIS_KRA_LOAD_VISITOR_H_
+ 
++#include <KisSmartLayer.h>
+ #include <QStringList>
+ 
+ // kritaimage
+@@ -66,6 +67,8 @@
+     bool loadPaintDeviceFrame(KisPaintDeviceSP device, const QString &location, DevicePolicy policy);
+ 
+     bool loadProfile(KisPaintDeviceSP device,  const QString& location);
++    /// Krita Nova (patch 157)
++    bool loadSmartLayer(KisSmartLayer *layer);
+     bool loadFilterConfiguration(KisFilterConfigurationSP kfc, const QString& location);
+     const KoColorProfile* loadProfile(const QString& location, const QString &colorModelId, const QString &colorDepthId);
+     void fixOldFilterConfigurations(KisFilterConfigurationSP kfc);
+@@ -95,6 +98,7 @@
+     int m_syntaxVersion;
+     QStringList m_errorMessages;
+     QStringList m_warningMessages;
++    QHash<QUuid, KisSmartContentsSP> m_smartContents;
+     KoShapeControllerBase *m_shapeController;
+     QMap<QString, const KoColorProfile *> m_profileCache;
+ };
+diff --git a/plugins/impex/libkra/kis_kra_loader.cpp b/plugins/impex/libkra/kis_kra_loader.cpp
+--- a/plugins/impex/libkra/kis_kra_loader.cpp
++++ b/plugins/impex/libkra/kis_kra_loader.cpp
+@@ -56,6 +56,7 @@
+ #include <kis_transparency_mask.h>
+ #include <kis_layer_composition.h>
+ #include <kis_file_layer.h>
++#include <KisSmartLayer.h>
+ #include <kis_psd_layer_style.h>
+ #include <kis_asl_layer_style_serializer.h>
+ #include "kis_keyframe_channel.h"
+@@ -965,7 +966,9 @@
+ 
+     KisNodeSP node = 0;
+ 
+-    if (nodeType == PAINT_LAYER)
++    if (nodeType == PAINT_LAYER && !QUuid(element.attribute(SMART_CONTENTS)).isNull())
++        node = loadSmartLayer(element, image, name, colorSpace, opacity);
++    else if (nodeType == PAINT_LAYER)
+         node = loadPaintLayer(element, image, name, colorSpace, opacity);
+     else if (nodeType == GROUP_LAYER)
+         node = loadGroupLayer(element, image, name, colorSpace, opacity);
+@@ -1099,6 +1102,29 @@
+ }
+ 
+ 
++KisNodeSP KisKraLoader::loadSmartLayer(const QDomElement &element, KisImageSP image,
++                                       const QString &name, const KoColorSpace *cs, quint32 opacity)
++{
++    KisSmartLayer *layer = new KisSmartLayer(image, name, opacity, cs);
++    layer->setLoadedVersionId(QUuid(element.attribute(SMART_CONTENTS)));
++
++    const QUuid sourceId(element.attribute(SMART_SOURCE));
++    if (!sourceId.isNull()) {
++        layer->setSourceId(sourceId);
++    }
++
++    const QStringList values = element.attribute(SMART_TRANSFORM).split(QLatin1Char(' '), Qt::SkipEmptyParts);
++    if (values.size() == 9) {
++        QVector<qreal> v;
++        Q_FOREACH (const QString &value, values) {
++            v << KisDomUtils::toDouble(value);
++        }
++        layer->setLoadedContentsTransform(QTransform(v[0], v[1], v[2], v[3], v[4], v[5], v[6], v[7], v[8]));
++    }
++
++    return layer;
++}
++
+ KisNodeSP KisKraLoader::loadPaintLayer(const QDomElement& element, KisImageSP image,
+                                        const QString& name, const KoColorSpace* cs, quint32 opacity)
+ {
+diff --git a/plugins/impex/libkra/kis_kra_loader.h b/plugins/impex/libkra/kis_kra_loader.h
+--- a/plugins/impex/libkra/kis_kra_loader.h
++++ b/plugins/impex/libkra/kis_kra_loader.h
+@@ -83,6 +83,9 @@
+ 
+     KisNodeSP loadNode(const QDomElement& elem, KisImageSP image);
+ 
++    /// Krita Nova (patch 157)
++    KisNodeSP loadSmartLayer(const QDomElement &element, KisImageSP image, const QString &name, const KoColorSpace *cs, quint32 opacity);
++
+     KisNodeSP loadPaintLayer(const QDomElement& elem, KisImageSP image, const QString& name, const KoColorSpace* cs, quint32 opacity);
+ 
+     KisNodeSP loadGroupLayer(const QDomElement& elem, KisImageSP image, const QString& name, const KoColorSpace* cs, quint32 opacity);
+diff --git a/plugins/impex/libkra/kis_kra_save_visitor.cpp b/plugins/impex/libkra/kis_kra_save_visitor.cpp
+--- a/plugins/impex/libkra/kis_kra_save_visitor.cpp
++++ b/plugins/impex/libkra/kis_kra_save_visitor.cpp
+@@ -25,6 +25,7 @@
+ #include <kis_annotation.h>
+ #include <kis_clone_layer.h>
+ #include <kis_file_layer.h>
++#include <KisSmartLayer.h>
+ #include <kis_filter_mask.h>
+ #include <kis_group_layer.h>
+ #include <kis_image.h>
+@@ -111,6 +112,9 @@
+             m_store->popDirectory();
+         }
+     }
++    else if (KisSmartLayer *smartLayer = dynamic_cast<KisSmartLayer*>(layer)) {
++        result = saveSmartLayer(smartLayer);
++    }
+     else if (KisFileLayer *fileLayer = dynamic_cast<KisFileLayer*>(layer)) {
+         Q_UNUSED(fileLayer); // We don't save data for file layers, but we still want to save the masks.
+         result = true;
+@@ -390,6 +394,54 @@
+     return true;
+ }
+ 
++bool KisKraSaveVisitor::saveSmartLayer(KisSmartLayer *layer)
++{
++    // like a paint layer
++    if (!savePaintDevice(layer->pixels(), getLocation(layer)) ||
++        !saveIccProfile(layer, layer->pixels()->colorSpace()->profile()) ||
++        !saveMetaData(layer)) {
++
++        m_errorMessages << i18n("Failed to save the pixel data for layer %1.", layer->name());
++        return false;
++    }
++
++    KisSmartContentsSP contents = layer->contents();
++    if (!contents) return true;
++
++    const QString location = (m_external ? QString() : m_uri) + m_name + SMART_PATH
++        + contents->versionId.toString(QUuid::WithoutBraces);
++
++    if (!m_savedSmartFiles.contains(location + DOT_SMART_CONTENTS)) {
++        m_savedSmartFiles.insert(location + DOT_SMART_CONTENTS);
++
++        // it is a zip file already
++        m_store->setCompressionEnabled(false);
++        bool saved = m_store->open(location + DOT_SMART_CONTENTS);
++        if (saved) {
++            saved = m_store->write(contents->document) == contents->document.size();
++            saved = m_store->close() && saved;
++        }
++        m_store->setCompressionEnabled(true);
++
++        if (!saved) {
++            m_errorMessages << i18n("Failed to save the contents of the smart layer %1.", layer->name());
++            return false;
++        }
++    }
++
++    // the pixels of a layer that is not transformed are those of its contents
++    if (!layer->contentsTransform().isIdentity() && contents->projection &&
++        !m_savedSmartFiles.contains(location + DOT_SMART_PIXELS)) {
++
++        m_savedSmartFiles.insert(location + DOT_SMART_PIXELS);
++        if (!savePaintDevice(contents->projection, location + DOT_SMART_PIXELS)) {
++            m_errorMessages << i18n("Failed to save the contents of the smart layer %1.", layer->name());
++            return false;
++        }
++    }
++    return true;
++}
++
+ bool KisKraSaveVisitor::saveAnnotations(KisLayer* layer)
+ {
+     if (!layer) return false;
+diff --git a/plugins/impex/libkra/kis_kra_save_visitor.h b/plugins/impex/libkra/kis_kra_save_visitor.h
+--- a/plugins/impex/libkra/kis_kra_save_visitor.h
++++ b/plugins/impex/libkra/kis_kra_save_visitor.h
+@@ -18,6 +18,8 @@
+ class KisPaintDeviceWriter;
+ class KoStore;
+ 
++class KisSmartLayer;
++
+ class KRITALIBKRA_EXPORT KisKraSaveVisitor : public KisNodeVisitor
+ {
+ public:
+@@ -64,6 +66,9 @@
+     template<class DevicePolicy>
+     bool savePaintDeviceFrame(KisPaintDeviceSP device, QString location, DevicePolicy policy);
+ 
++    /// Krita Nova (patch 157)
++    bool saveSmartLayer(KisSmartLayer *layer);
++
+     bool saveAnnotations(KisLayer* layer);
+     bool saveSelection(KisNode* node);
+     bool saveFilterConfiguration(KisNode* node);
+@@ -81,6 +86,8 @@
+     QMap<const KisNode*, QString> m_nodeFileNames;
+     KisPaintDeviceWriter *m_writer;
+     QStringList m_errorMessages;
++    /// Krita Nova (patch 157): contents that several layers share are saved once
++    QSet<QString> m_savedSmartFiles;
+ };
+ 
+ #endif // KIS_KRA_SAVE_VISITOR_H_
+diff --git a/plugins/impex/libkra/kis_kra_savexml_visitor.cpp b/plugins/impex/libkra/kis_kra_savexml_visitor.cpp
+--- a/plugins/impex/libkra/kis_kra_savexml_visitor.cpp
++++ b/plugins/impex/libkra/kis_kra_savexml_visitor.cpp
+@@ -34,6 +34,7 @@
+ #include <kis_transparency_mask.h>
+ #include <lazybrush/kis_colorize_mask.h>
+ #include <kis_file_layer.h>
++#include <KisSmartLayer.h>
+ #include <kis_psd_layer_style.h>
+ #include <KisReferenceImage.h>
+ #include <KisReferenceImagesLayer.h>
+@@ -73,6 +74,28 @@
+         m_elem.appendChild(layerElement);
+         m_count++;
+         return saveMasks(layer, layerElement);
++    }
++    else if (KisSmartLayer *smartLayer = qobject_cast<KisSmartLayer*>(layer)) {
++        QDomElement layerElement = m_doc.createElement(LAYER);
++        saveLayer(layerElement, PAINT_LAYER, layer);
++        layerElement.setAttribute(COLORSPACE_NAME, smartLayer->pixels()->colorSpace()->id());
++
++        if (smartLayer->contents()) {
++            layerElement.setAttribute(SMART_CONTENTS, smartLayer->contents()->versionId.toString());
++            layerElement.setAttribute(SMART_SOURCE, smartLayer->sourceId().toString());
++            const QTransform t = smartLayer->contentsTransform();
++            if (!t.isIdentity()) {
++                QStringList values;
++                Q_FOREACH (qreal value, QVector<qreal>({t.m11(), t.m12(), t.m13(), t.m21(), t.m22(), t.m23(), t.m31(), t.m32(), t.m33()})) {
++                    values << KisDomUtils::toString(value);
++                }
++                layerElement.setAttribute(SMART_TRANSFORM, values.join(QLatin1Char(' ')));
++            }
++        }
++
++        m_elem.appendChild(layerElement);
++        m_count++;
++        return saveMasks(layer, layerElement);
+     }
+     else if (layer->inherits("KisFileLayer")) {
+         QDomElement layerElement = m_doc.createElement(LAYER);
+diff --git a/plugins/impex/libkra/kis_kra_tags.h b/plugins/impex/libkra/kis_kra_tags.h
+--- a/plugins/impex/libkra/kis_kra_tags.h
++++ b/plugins/impex/libkra/kis_kra_tags.h
+@@ -80,6 +80,15 @@
+ const QString COLLAPSED = "collapsed";
+ const QString COLOR_LABEL = "colorlabel";
+ const QString PAINT_LAYER = "paintlayer";
++
++// Krita Nova (patch 157): a smart layer is saved as a paint layer with these
++// attributes, so any Krita shows it. The contents are in SMART_PATH.
++const QString SMART_CONTENTS = "nova_smart_contents";
++const QString SMART_SOURCE = "nova_smart_source";
++const QString SMART_TRANSFORM = "nova_smart_transform";
++const QString SMART_PATH = "/smart/";
++const QString DOT_SMART_CONTENTS = ".kra";
++const QString DOT_SMART_PIXELS = ".pixels";
+ const QString PROFILE = "profile";
+ const QString ROTATION = "rotation";
+ const QString SELECTION_MASK = "selectionmask";
+diff --git a/plugins/tools/tool_transform2/kis_transform_utils.cpp b/plugins/tools/tool_transform2/kis_transform_utils.cpp
+--- a/plugins/tools/tool_transform2/kis_transform_utils.cpp
++++ b/plugins/tools/tool_transform2/kis_transform_utils.cpp
+@@ -692,6 +692,8 @@
+             if (node->isEditable(node == root) &&
+                     (!node->inherits("KisShapeLayer") || mode == ToolTransformArgs::FREE_TRANSFORM) &&
+                     !node->inherits("KisFileLayer") &&
++                    // Krita Nova (patch 157): transformed with a transform mask
++                    !node->inherits("KisSmartLayer") &&
+                     !node->inherits("KisColorizeMask") &&
+                     (!node->inherits("KisTransformMask") || node == root) &&
+                     (!selectionNode || node != selectionNode)) {
+diff --git a/plugins/tools/tool_transform2/kis_tool_transform.cc b/plugins/tools/tool_transform2/kis_tool_transform.cc
+--- a/plugins/tools/tool_transform2/kis_tool_transform.cc
++++ b/plugins/tools/tool_transform2/kis_tool_transform.cc
+@@ -1108,6 +1108,7 @@
+         // some layer types cannot be transformed. Give a message and return if a user tries it
+         if (currentNode->inherits("KisColorizeMask") ||
+             currentNode->inherits("KisFileLayer") ||
++            currentNode->inherits("KisSmartLayer") || // Krita Nova (patch 157)
+             currentNode->inherits("KisCloneLayer")) {
+ 
+             if(currentNode->inherits("KisColorizeMask")){
+diff --git a/libs/ui/actions/kis_selection_action_factories.cpp b/libs/ui/actions/kis_selection_action_factories.cpp
+--- a/libs/ui/actions/kis_selection_action_factories.cpp
++++ b/libs/ui/actions/kis_selection_action_factories.cpp
+@@ -271,7 +271,7 @@
+         KisNodeList nodes;
+         Q_FOREACH (KisNodeSP node, selectedNodes) {
+             KisNodeSP dupNode;
+-            if (node->inherits("KisShapeLayer") || node->inherits("KisFileLayer")
++            if (node->inherits("KisShapeLayer") || node->inherits("KisFileLayer") || node->inherits("KisSmartLayer")
+ 
+                 // also recreate the node for animated layers, since we have no
+                 // API for making a node non-animated
