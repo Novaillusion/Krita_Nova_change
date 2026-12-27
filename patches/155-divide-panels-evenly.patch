@@ -1,0 +1,477 @@
+Krita Nova: divide comic panels evenly
+
+The Comic Panel tool has rows, columns and a "Divide evenly" button in its
+Tool Options. It divides the selected panels into equal rows and columns with
+the current gap widths. Without a selection it divides the only panel of the
+layer, or the whole page if the layer has none. One undo step.
+
+diff --git a/plugins/tools/tool_knife/CMakeLists.txt b/plugins/tools/tool_knife/CMakeLists.txt
+--- a/plugins/tools/tool_knife/CMakeLists.txt
++++ b/plugins/tools/tool_knife/CMakeLists.txt
+@@ -5,6 +5,7 @@
+     KisToolKnifeOptionsWidget.cpp
+     CutThroughShapeStrategy.cpp
+     RemoveGutterStrategy.cpp
++    DividePanels.cpp
+     GutterWidthsConfig.cpp
+     )
+ 
+diff --git a/plugins/tools/tool_knife/CutThroughShapeStrategy.cpp b/plugins/tools/tool_knife/CutThroughShapeStrategy.cpp
+--- a/plugins/tools/tool_knife/CutThroughShapeStrategy.cpp
++++ b/plugins/tools/tool_knife/CutThroughShapeStrategy.cpp
+@@ -64,9 +64,8 @@
+     return false;
+ }
+ 
+-KoPathShape *CutThroughShapeStrategy::createPagePanel() const
++KoPathShape *CutThroughShapeStrategy::createPagePanel(KisCanvas2 *kisCanvas, const QList<KoShape *> &otherShapes)
+ {
+-    KisCanvas2 *kisCanvas = static_cast<KisCanvas2 *>(tool()->canvas());
+     const QRectF imageRect = kisCanvas->image()->bounds();
+ 
+     // visible on any background; the width goes with the size of the page
+@@ -86,7 +85,7 @@
+ 
+     // under the texts of the layer
+     int zIndex = 0;
+-    Q_FOREACH (const KoShape *other, m_allShapes) {
++    Q_FOREACH (const KoShape *other, otherShapes) {
+         zIndex = qMin(zIndex, int(other->zIndex()) - 1);
+     }
+     shape->setZIndex(zIndex);
+@@ -261,7 +260,7 @@
+         pageLayer = qobject_cast<KisShapeLayer*>(node.data());
+         if (!pageLayer || !pageLayer->isEditable()) return;
+ 
+-        pagePanel.reset(createPagePanel());
++        pagePanel.reset(createPagePanel(kisCanvas, m_allShapes));
+         m_allShapes << pagePanel.get();
+     }
+ 
+diff --git a/plugins/tools/tool_knife/CutThroughShapeStrategy.h b/plugins/tools/tool_knife/CutThroughShapeStrategy.h
+--- a/plugins/tools/tool_knife/CutThroughShapeStrategy.h
++++ b/plugins/tools/tool_knife/CutThroughShapeStrategy.h
+@@ -20,6 +20,7 @@
+ 
+ 
+ 
++class KisCanvas2;
+ class KoPathShape;
+ 
+ class CutThroughShapeStrategy : public KoInteractionStrategy
+@@ -33,6 +34,10 @@
+     /// (not only texts, or nothing at all)
+     static bool hasPanels(const QList<KoShape *> &shapes);
+ 
++    /// Krita Nova (patch 154): a panel that covers the whole page, under the
++    /// other shapes of the layer
++    static KoPathShape *createPagePanel(KisCanvas2 *kisCanvas, const QList<KoShape *> &otherShapes);
++
+ 
+     KUndo2Command *createCommand() override;
+ 
+@@ -42,9 +47,6 @@
+ 
+ private:
+ 
+-    /// Krita Nova (patch 154): a panel that covers the whole page
+-    KoPathShape *createPagePanel() const;
+-
+     qreal gutterWidthInDocumentCoordinates(qreal lineAngle);
+     qreal calculateLineAngle(QPointF start, QPointF end);
+ 
+diff --git a/plugins/tools/tool_knife/DividePanels.cpp b/plugins/tools/tool_knife/DividePanels.cpp
+new file mode 100644
+--- /dev/null
++++ b/plugins/tools/tool_knife/DividePanels.cpp
+@@ -0,0 +1,146 @@
++/*
++ *  SPDX-FileCopyrightText: 2026 Krita Nova
++ *
++ *  SPDX-License-Identifier: GPL-2.0-or-later
++ */
++#include "DividePanels.h"
++
++#include <memory>
++
++#include <QPainterPath>
++
++#include <klocalizedstring.h>
++#include <kundo2command.h>
++
++#include <KoKeepShapesSelectedCommand.h>
++#include <KoPathShape.h>
++#include <KoSelectedShapesProxy.h>
++#include <KoSelection.h>
++#include <KoShapeController.h>
++#include <KoShapeManager.h>
++#include <KisViewManager.h>
++#include <kis_canvas2.h>
++#include <kis_canvas_resource_provider.h>
++#include <kis_coordinates_converter.h>
++#include <kis_image.h>
++#include <kis_shape_layer.h>
++#include <krita_utils.h>
++
++#include "CutThroughShapeStrategy.h"
++
++QList<QRectF> DividePanels::cells(const QRectF &rect, int rows, int columns, qreal rowGap, qreal columnGap)
++{
++    QList<QRectF> result;
++
++    const qreal width = (rect.width() - (columns - 1) * columnGap) / columns;
++    const qreal height = (rect.height() - (rows - 1) * rowGap) / rows;
++    if (width <= 0 || height <= 0) return result;
++
++    for (int row = 0; row < rows; row++) {
++        for (int column = 0; column < columns; column++) {
++            result << QRectF(rect.left() + column * (width + columnGap),
++                             rect.top() + row * (height + rowGap),
++                             width, height);
++        }
++    }
++    return result;
++}
++
++QString DividePanels::divide(KisCanvas2 *canvas, int rows, int columns, GutterWidthsConfig widths)
++{
++    if (rows * columns < 2) return QString();
++
++    KisNodeSP node = canvas->viewManager()->canvasResourceProvider()->currentNode();
++    KisShapeLayer *layer = qobject_cast<KisShapeLayer*>(node.data());
++    if (!layer) return i18n("Choose a vector layer first.");
++    if (!layer->isEditable()) return i18n("The layer is locked or hidden.");
++
++    const QList<KoShape*> allShapes = canvas->shapeManager()->shapes();
++    const QList<KoShape*> selectedShapes =
++        canvas->selectedShapesProxy()->selection()->selectedEditableShapes();
++
++    QList<KoShape*> panels;
++    QList<KoShape*> selectedPanels;
++    Q_FOREACH (KoShape *shape, allShapes) {
++        if (!CutThroughShapeStrategy::hasPanels({shape})) continue;
++        panels << shape;
++        if (selectedShapes.contains(shape)) selectedPanels << shape;
++    }
++
++    std::unique_ptr<KoPathShape> pagePanel;
++    if (!selectedPanels.isEmpty()) {
++        panels = selectedPanels;
++    } else if (panels.isEmpty()) {
++        pagePanel.reset(CutThroughShapeStrategy::createPagePanel(canvas, allShapes));
++        panels << pagePanel.get();
++    } else if (panels.size() > 1) {
++        return i18n("Select the panel to divide with the Select Shapes Tool first.");
++    }
++
++    auto toDocument = [canvas] (qreal pixels) {
++        return canvas->coordinatesConverter()->imageToDocument(
++            QLineF(QPointF(0, 0), QPointF(0, pixels))).length();
++    };
++    const qreal rowGap = toDocument(widths.widthForAngleInPixels(0));
++    const qreal columnGap = toDocument(widths.widthForAngleInPixels(90));
++
++    const QTransform toBooleanSpace = KritaUtils::pathShapeBooleanSpaceWorkaround(canvas->image());
++    const QTransform fromBooleanSpace = toBooleanSpace.inverted();
++
++    std::unique_ptr<KUndo2Command> cmd(new KUndo2Command(kundo2_i18n("Divide panels evenly")));
++    new KoKeepShapesSelectedCommand(selectedShapes, {}, canvas->selectedShapesProxy(), false, cmd.get());
++
++    QList<KoShape*> newSelectedShapes = selectedShapes;
++    QList<KoShape*> shapesToRemove;
++    int numDivided = 0;
++
++    Q_FOREACH (KoShape *panel, panels) {
++        const QPainterPath outline = panel->absoluteTransformation().map(panel->outline());
++        const QList<QRectF> rects = cells(outline.boundingRect(), rows, columns, rowGap, columnGap);
++        if (rects.isEmpty()) continue;
++
++        const bool isPagePanel = panel == pagePanel.get();
++        KoShapeContainer *parent = isPagePanel ? layer : panel->parent();
++        const QPainterPath outlineInBooleanSpace = toBooleanSpace.map(outline);
++
++        QList<KoShape*> parts;
++        Q_FOREACH (const QRectF &rect, rects) {
++            QPainterPath cell;
++            cell.addRect(rect);
++
++            QPainterPath path = outlineInBooleanSpace & toBooleanSpace.map(cell);
++            if (path.isEmpty()) continue; // the panel is not a rectangle
++            // Qt sometimes leaves the outline open
++            path.closeSubpath();
++
++            std::unique_ptr<KoPathShape> part(
++                KoPathShape::createShapeFromPainterPath(fromBooleanSpace.map(path)));
++            part->closeMerge();
++            if (part->boundingRect().isEmpty()) continue;
++
++            part->setBackground(panel->background());
++            part->setStroke(panel->stroke());
++            part->setZIndex(panel->zIndex());
++            parts << part.get();
++            canvas->shapeController()->addShapeDirect(part.release(), parent, cmd.get());
++        }
++        if (parts.isEmpty()) continue;
++
++        numDivided++;
++        if (!isPagePanel) shapesToRemove << panel;
++        if (newSelectedShapes.removeAll(panel) > 0) {
++            newSelectedShapes << parts;
++        }
++    }
++
++    if (!numDivided) {
++        return i18n("The gaps are too wide to divide the panel this way.");
++    }
++
++    if (!shapesToRemove.isEmpty()) {
++        canvas->shapeController()->removeShapes(shapesToRemove, cmd.get());
++    }
++    new KoKeepShapesSelectedCommand({}, newSelectedShapes, canvas->selectedShapesProxy(), true, cmd.get());
++    canvas->addCommand(cmd.release());
++    return QString();
++}
+diff --git a/plugins/tools/tool_knife/DividePanels.h b/plugins/tools/tool_knife/DividePanels.h
+new file mode 100644
+--- /dev/null
++++ b/plugins/tools/tool_knife/DividePanels.h
+@@ -0,0 +1,32 @@
++/*
++ *  SPDX-FileCopyrightText: 2026 Krita Nova
++ *
++ *  SPDX-License-Identifier: GPL-2.0-or-later
++ */
++#ifndef DIVIDE_PANELS_H
++#define DIVIDE_PANELS_H
++
++#include <QString>
++#include <QList>
++#include <QRectF>
++
++#include "GutterWidthsConfig.h"
++
++class KisCanvas2;
++
++/// Krita Nova (patch 155)
++namespace DividePanels
++{
++/// equal cells, row by row; empty if the gaps leave no room for them
++QList<QRectF> cells(const QRectF &rect, int rows, int columns, qreal rowGap, qreal columnGap);
++
++/**
++ * Divides every selected panel of the active vector layer into \p rows x
++ * \p columns equal panels with the gaps of \p widths between them. Without a
++ * selection it divides the only panel, or the whole page if there is none.
++ * Returns a message for the user when nothing could be divided.
++ */
++QString divide(KisCanvas2 *canvas, int rows, int columns, GutterWidthsConfig widths);
++}
++
++#endif // DIVIDE_PANELS_H
+diff --git a/plugins/tools/tool_knife/KisToolKnife.cpp b/plugins/tools/tool_knife/KisToolKnife.cpp
+--- a/plugins/tools/tool_knife/KisToolKnife.cpp
++++ b/plugins/tools/tool_knife/KisToolKnife.cpp
+@@ -38,6 +38,7 @@
+ 
+ #include "CutThroughShapeStrategy.h"
+ #include "RemoveGutterStrategy.h"
++#include "DividePanels.h"
+ 
+ #include "kis_paint_layer.h"
+ #include "kis_algebra_2d.h"
+@@ -280,6 +281,18 @@
+     //return NULL;
+ }
+ 
++void KisToolKnife::slotDividePanels(int rows, int columns)
++{
++    KisCanvas2 *kiscanvas = static_cast<KisCanvas2 *>(canvas());
++    const QString message =
++        DividePanels::divide(kiscanvas, rows, columns, m_d->optionsWidget->getCurrentWidthsConfig());
++
++    if (!message.isEmpty()) {
++        kiscanvas->viewManager()->showFloatingMessage(message, QIcon(), 2500,
++                                                      KisFloatingMessage::Medium, Qt::AlignCenter);
++    }
++}
++
+ bool KisToolKnife::isValidForCurrentLayer() const
+ {
+     KisCanvas2 *kisCanvas = static_cast<KisCanvas2 *>(canvas());
+@@ -300,6 +313,8 @@
+ 
+     m_d->optionsWidget = new KisToolKnifeOptionsWidget(kiscanvas->viewManager()->canvasResourceProvider(), 0, toolId(), resolution);
+     m_d->optionsWidget->setObjectName(toolId() + "option widget");
++    connect(m_d->optionsWidget, &KisToolKnifeOptionsWidget::sigDividePanels,
++            this, &KisToolKnife::slotDividePanels);
+ 
+ 
+     return m_d->optionsWidget;
+diff --git a/plugins/tools/tool_knife/KisToolKnife.h b/plugins/tools/tool_knife/KisToolKnife.h
+--- a/plugins/tools/tool_knife/KisToolKnife.h
++++ b/plugins/tools/tool_knife/KisToolKnife.h
+@@ -41,6 +41,8 @@
+     void paint(QPainter &painter, const KoViewConverter &converter) override;
+ 
+ protected Q_SLOTS:
++    /// Krita Nova (patch 155)
++    void slotDividePanels(int rows, int columns);
+ 
+ public Q_SLOTS:
+     void activate(const QSet<KoShape*> &shapes) override;
+diff --git a/plugins/tools/tool_knife/KisToolKnifeOptionsWidget.cpp b/plugins/tools/tool_knife/KisToolKnifeOptionsWidget.cpp
+--- a/plugins/tools/tool_knife/KisToolKnifeOptionsWidget.cpp
++++ b/plugins/tools/tool_knife/KisToolKnifeOptionsWidget.cpp
+@@ -18,6 +18,12 @@
+ #include <KoGroupButton.h>
+ #include <KoUnit.h>
+ 
++#include <QFrame>
++#include <QHBoxLayout>
++#include <QLabel>
++#include <QPushButton>
++#include <QSpinBox>
++
+ #include <kis_node.h>
+ #include <kis_shape_layer.h>
+ 
+@@ -35,6 +41,11 @@
+     KoGroupButton* buttonModeAddGutter {nullptr};
+     KoGroupButton* buttonModeRemoveGutter {nullptr};
+     //KoGroupButton* buttonModeMoveGutterEndPoint {nullptr};
++    // Krita Nova (patch 155)
++    QSpinBox *divideRows {nullptr};
++    QSpinBox *divideColumns {nullptr};
++    QPushButton *divideButton {nullptr};
++
+     qreal resolution {1.0};
+ 
+     QString toolId {""};
+@@ -237,6 +248,9 @@
+         ui->thinGapWidth->setValue(configGroup.readEntry("thin_gutter_width", 15.0f));
+         ui->customGapWidth->setValue(configGroup.readEntry("special_gutter_width", 70.0f));
+ 
++        divideRows->setValue(configGroup.readEntry("divide_rows", 3));
++        divideColumns->setValue(configGroup.readEntry("divide_columns", 1));
++
+         ui->gutterWidthAngleSpinBox->setValue(configGroup.readEntry("automatic_gutter_angle", 2.0f));
+ 
+         KisToolKnifeOptionsWidget::GapWidthType horizontalType = widthTypeFromString(configGroup.readEntry("automatic_horizontal_type", "thick"));
+@@ -260,6 +274,9 @@
+         configGroup.writeEntry("thin_gutter_width", ui->thinGapWidth->value());
+         configGroup.writeEntry("special_gutter_width", ui->customGapWidth->value());
+ 
++        configGroup.writeEntry("divide_rows", divideRows->value());
++        configGroup.writeEntry("divide_columns", divideColumns->value());
++
+         configGroup.writeEntry("automatic_gutter_angle", ui->gutterWidthAngleSpinBox->value());
+ 
+         configGroup.writeEntry("automatic_horizontal_type", widthTypeToString(ui->automaticHorizontalCombobox->currentData().value<KisToolKnifeOptionsWidget::GapWidthType>()));
+@@ -321,6 +338,45 @@
+     m_d->ui->automaticDiagonalCombobox->addItem(i18nc("Special type of gutter (in comics); keep consistent with the label in the GUI", "Special"), QVariant(KisToolKnifeOptionsWidget::Special));
+ 
+ 
++    // Krita Nova (patch 155): divide panels evenly, on top of the gap widths
++    // that it uses
++    {
++        QWidget *countWidget = new QWidget(m_d->ui->gapOptionsWidget);
++        QHBoxLayout *countLayout = new QHBoxLayout(countWidget);
++        countLayout->setContentsMargins(0, 0, 0, 0);
++        countLayout->setSpacing(6);
++
++        m_d->divideRows = new QSpinBox(countWidget);
++        m_d->divideRows->setRange(1, 20);
++        m_d->divideRows->setToolTip(i18n("Number of rows"));
++        m_d->divideColumns = new QSpinBox(countWidget);
++        m_d->divideColumns->setRange(1, 20);
++        m_d->divideColumns->setToolTip(i18n("Number of columns"));
++        countLayout->addWidget(m_d->divideRows, 1);
++        countLayout->addWidget(new QLabel(QString(QChar(0x00D7)), countWidget));
++        countLayout->addWidget(m_d->divideColumns, 1);
++
++        m_d->divideButton = new QPushButton(i18n("Divide evenly"), m_d->ui->gapOptionsWidget);
++        m_d->divideButton->setToolTip(i18n("Divides the selected panels into equal rows and columns, with the gaps set below. Without a selection: the only panel, or the whole page if the layer is empty"));
++
++        QFrame *line = new QFrame(m_d->ui->gapOptionsWidget);
++        line->setFrameStyle(QFrame::HLine | QFrame::Sunken);
++
++        QFormLayout *form = m_d->ui->formLayout;
++        form->insertRow(0, new QLabel(i18n("Rows, columns:"), m_d->ui->gapOptionsWidget), countWidget);
++        form->insertRow(1, m_d->divideButton);
++        form->insertRow(2, line);
++
++        auto updateButton = [this] () {
++            m_d->divideButton->setEnabled(m_d->divideRows->value() * m_d->divideColumns->value() > 1);
++        };
++        connect(m_d->divideRows, QOverload<int>::of(&QSpinBox::valueChanged), this, updateButton);
++        connect(m_d->divideColumns, QOverload<int>::of(&QSpinBox::valueChanged), this, updateButton);
++        connect(m_d->divideButton, &QPushButton::clicked, this, [this] () {
++            Q_EMIT sigDividePanels(m_d->divideRows->value(), m_d->divideColumns->value());
++        });
++    }
++
+     m_d->readFromConfig(toolId);
+     connect(m_d->ui->unitsCombobox, SIGNAL(currentIndexChanged(int)), this, SLOT(unitForWidthChanged(int)));
+ 
+diff --git a/plugins/tools/tool_knife/KisToolKnifeOptionsWidget.h b/plugins/tools/tool_knife/KisToolKnifeOptionsWidget.h
+--- a/plugins/tools/tool_knife/KisToolKnifeOptionsWidget.h
++++ b/plugins/tools/tool_knife/KisToolKnifeOptionsWidget.h
+@@ -44,6 +44,10 @@
+ 
+     ToolMode getToolMode();
+ 
++Q_SIGNALS:
++    /// Krita Nova (patch 155): the "Divide evenly" button
++    void sigDividePanels(int rows, int columns);
++
+ public Q_SLOTS:
+     void unitForWidthChanged(int index);
+     void currentNodeChanged(const KisNodeSP node);
+diff --git a/plugins/tools/tool_knife/tests/CutThroughShapeStrategyTest.cpp b/plugins/tools/tool_knife/tests/CutThroughShapeStrategyTest.cpp
+--- a/plugins/tools/tool_knife/tests/CutThroughShapeStrategyTest.cpp
++++ b/plugins/tools/tool_knife/tests/CutThroughShapeStrategyTest.cpp
+@@ -7,6 +7,7 @@
+ #include "CutThroughShapeStrategyTest.h"
+ 
+ #include "CutThroughShapeStrategy.h"
++#include "DividePanels.h"
+ #include "KisToolKnife.h"
+ #include <KoSelection.h>
+ #include <KoCanvasBase.h>
+@@ -220,4 +221,23 @@
+ 
+ }
+ 
++void CutThroughShapeStrategyTest::testDivideCells()
++{
++    // 3 rows on a page of 100 x 320 with gaps of 10
++    const QList<QRectF> rows = DividePanels::cells(QRectF(5, 5, 100, 320), 3, 1, 10, 20);
++    QCOMPARE(rows.size(), 3);
++    QCOMPARE(rows[0], QRectF(5, 5, 100, 100));
++    QCOMPARE(rows[1], QRectF(5, 115, 100, 100));
++    QCOMPARE(rows[2], QRectF(5, 225, 100, 100));
++
++    // the row gap goes between rows, the column gap between columns
++    const QList<QRectF> grid = DividePanels::cells(QRectF(0, 0, 120, 110), 2, 2, 10, 20);
++    QCOMPARE(grid.size(), 4);
++    QCOMPARE(grid[1], QRectF(70, 0, 50, 50));
++    QCOMPARE(grid[2], QRectF(0, 60, 50, 50));
++
++    // no room left for the panels
++    QVERIFY(DividePanels::cells(QRectF(0, 0, 100, 20), 3, 1, 10, 10).isEmpty());
++}
++
+ KISTEST_MAIN(CutThroughShapeStrategyTest)
+diff --git a/plugins/tools/tool_knife/tests/CutThroughShapeStrategyTest.h b/plugins/tools/tool_knife/tests/CutThroughShapeStrategyTest.h
+--- a/plugins/tools/tool_knife/tests/CutThroughShapeStrategyTest.h
++++ b/plugins/tools/tool_knife/tests/CutThroughShapeStrategyTest.h
+@@ -19,6 +19,9 @@
+ 
+     void WillShapeBeCutTest_data();
+     void WillShapeBeCutTest();
++
++    // Krita Nova (patch 155)
++    void testDivideCells();
+ };
+ 
+ #endif // CUT_THROUGH_SHAPE_STRATEGY_TEST_H
